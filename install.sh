@@ -417,7 +417,15 @@ nothing_changed="Nothing was changed."   # until the [U] uninstall below has run
 if [[ -L "$BREW" && ! -e "$BREW" ]]; then
   die "$BREW is a broken symlink (to $(readlink "$BREW")), left from an earlier Homebrew. Remove it (rm \"$BREW\"), then run this again. Nothing was changed."
 fi
-if [[ -e "$BREW" || -e "$REPOSITORY" ]]; then
+# An EMPTY $REPOSITORY with no brew is what a clone that failed or was interrupted
+# (network drop, Ctrl-C) leaves behind: the install creates the directory before cloning
+# into it. Treat it as absent, so a re-run recovers instead of refusing as "partial".
+repo_empty=0
+if [[ -d "$REPOSITORY" && ! -L "$REPOSITORY" && ! -e "$BREW" && ! -L "$BREW" &&
+      -z "$(ls -A "$REPOSITORY" 2>/dev/null)" ]]; then
+  repo_empty=1
+fi
+if [[ -e "$BREW" || ( -e "$REPOSITORY" && "$repo_empty" == 0 ) ]]; then
   [[ -x "$BREW" && -d "$REPOSITORY/.git" ]] \
     || die "Found a partial Homebrew ($BREW or $REPOSITORY missing or not a git checkout). Fix or remove it yourself, then run this again."
   mode=existing

@@ -216,6 +216,7 @@ all_canonical() {
   [[ "$(grep -E "^[[:blank:]]*(export[[:blank:]]+)?$1=" "$3" | sed -E 's/^[[:blank:]]*//' | grep -cvxF -- "$2")" == 0 ]]
 }
 has() { grep -q -F -- "$1" <<<"$OUT"; }
+not_has() { ! has "$1"; }
 logged() { grep -q -F -- "$1" "$LOG"; }
 remote_is() { [[ "$("$REAL_GIT" -C "$(core_dir)" config --get remote.origin.url)" == "$1" ]]; }
 no_backups() { [[ -z "$(find "$H" -name '*.intelbrew-backup-*')" ]]; }
@@ -929,6 +930,25 @@ run_install
 check "nonzero" test "$RC" -ne 0
 check "names the broken symlink" has "broken symlink"
 check "no clone" test ! -e "$P/Homebrew"
+check "no profile (HOME untouched)" test -z "$(find "$H" -mindepth 1 -print -quit)"
+finish
+
+# An empty Homebrew/ directory with no brew is what an interrupted or failed clone
+# leaves behind; a re-run must install normally, not refuse as a "partial Homebrew".
+start "empty Homebrew/ left by a failed clone: re-run installs"
+mkdir -p "$P/Homebrew"
+run_install INTELBREW_YES=1
+check "zero" test "$RC" -eq 0
+check "not refused as partial" not_has "partial Homebrew"
+check "installed" test -L "$P/bin/brew"
+finish
+
+# A Homebrew/ with content but no brew is still refused.
+start "non-empty Homebrew/ without bin/brew: still refuses as partial"
+mkdir -p "$P/Homebrew"; : >"$P/Homebrew/something"
+run_install INTELBREW_YES=1
+check "nonzero" test "$RC" -ne 0
+check "says partial" has "partial Homebrew"
 check "no profile (HOME untouched)" test -z "$(find "$H" -mindepth 1 -print -quit)"
 finish
 

@@ -86,7 +86,7 @@ place (every copy; no line is deleted). Each edited file is backed up next to it
 - It refuses if an existing homebrew/core tap is a shallow clone, since `brew update`
   refuses those. It prints the `git fetch --unshallow` command to run first.
 - It refuses, changing nothing, if `/usr/local` holds a partial Homebrew (only one of
-  `bin/brew` and a `Homebrew` git checkout) or a `bin/brew` symlink pointing nowhere, or
+  `bin/brew` and a non-empty `Homebrew` directory; an empty `Homebrew` directory, left by a failed clone, is reused) or a `bin/brew` symlink pointing nowhere, or
   if there is no Homebrew in `/usr/local` but a `brew` elsewhere is on your `PATH` (for
   example `/opt/homebrew`): take that one off your `PATH` or uninstall it first.
 
