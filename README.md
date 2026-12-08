@@ -180,7 +180,7 @@ More questions (newer formulae, updating, existing Homebrew, switching by hand) 
 
 Intelbrew bottles the top 1,000 formulae by installs, plus their dependencies and build
 dependencies: about 1,370 formulae; the rest still get upstream updates daily but build from
-source. 656 bottles published so far (as of December 4, 2026), about 30 new formulae a night.
+source. 877 bottles published so far (as of December 8, 2026), about 30 new formulae a night.
 **Coverage is partial right now:** bottles were first published in week 43 of
 2026, and formulae whose version changes upstream need a new Intel build, so there is a
 rebuild backlog.
