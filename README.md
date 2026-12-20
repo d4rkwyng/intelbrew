@@ -222,6 +222,10 @@ export HOMEBREW_CORE_GIT_REMOTE=https://github.com/d4rkwyng/intelbrew-core
 export HOMEBREW_BREW_GIT_REMOTE=https://github.com/d4rkwyng/brew
 ```
 
+`install.sh` sets these up and taps homebrew/core for you. If you set them by hand instead (in
+CI, for example), run `brew tap homebrew/core` before your first `brew install`. Without the
+tap, Homebrew 7.0.21 stops that first install with `No such keg`.
+
 Homebrew itself comes from a small fork too, `d4rkwyng/brew`: each upstream release plus
 one patch that swaps the Intel "Tier 3" warning for one line, `Intelbrew: bottles from
 d4rkwyng/intelbrew-core`. It carries its own release tags (7.0.11 = upstream 7.0.11 plus
