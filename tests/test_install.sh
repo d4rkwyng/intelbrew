@@ -138,6 +138,7 @@ case "\$*" in
     "$REAL_GIT" init -q "\$(dirname "\$core")/homebrew-cask" ;;
   update)
     echo "brewenv BREW_GIT_REMOTE=\${HOMEBREW_BREW_GIT_REMOTE:-}" >>"\$STUB_LOG"
+    echo "updatecfg brew=\$("$REAL_GIT" -C "\$INTELBREW_PREFIX/Homebrew" config --local --get maintenance.autoDetach) core=\$("$REAL_GIT" -C "\$core" config --local --get gc.autoDetach)" >>"\$STUB_LOG"
     # cmd/update.sh: a non-default HOMEBREW_BREW_GIT_REMOTE becomes brew's origin.
     if [[ -n "\${HOMEBREW_BREW_GIT_REMOTE:-}" && "\$HOMEBREW_BREW_GIT_REMOTE" != https://github.com/Homebrew/brew ]]; then
       "$REAL_GIT" -C "\$INTELBREW_PREFIX/Homebrew" config remote.origin.url "\$HOMEBREW_BREW_GIT_REMOTE"
@@ -210,6 +211,16 @@ make_existing() {  # existing /usr/local-style install; $1 = core origin or "non
     local core="$P/Homebrew/Library/Taps/homebrew/homebrew-core"
     "$REAL_GIT" clone -q "file://$ROOT/upstream.git" "$core"
     "$REAL_GIT" -C "$core" remote set-url origin "$1"
+  fi
+  # An install the installer already set up has git's auto-maintenance in the foreground
+  # (NO_DETACH_CFG=1: one that predates that setting).
+  if [[ "${NO_DETACH_CFG:-0}" != 1 ]]; then
+    local r
+    for r in "$P/Homebrew" "$P/Homebrew/Library/Taps/homebrew/homebrew-core"; do
+      [[ -d "$r/.git" ]] || continue
+      "$REAL_GIT" -C "$r" config maintenance.autoDetach false
+      "$REAL_GIT" -C "$r" config gc.autoDetach false
+    done
   fi
 }
 core_dir() { echo "$P/Homebrew/Library/Taps/homebrew/homebrew-core"; }
@@ -1587,6 +1598,51 @@ check "exit 0" test "$RC" -eq 0
 check "printed as a command" has "+ git -C $P/Homebrew remote set-head origin --auto"
 check "warning" has "Could not update origin/HEAD"
 check "carried on to brew update" logged "brew update"
+finish
+
+start "detach: fresh install sets autoDetach false in the brew repo and core, before brew update"
+run_install
+check "exit 0" test "$RC" -eq 0
+for r in "$P/Homebrew" "$(core_dir)"; do
+  check "maintenance.autoDetach false in $(basename "$r")" test "$("$REAL_GIT" -C "$r" config --local --get maintenance.autoDetach)" = false
+  check "gc.autoDetach false in $(basename "$r")" test "$("$REAL_GIT" -C "$r" config --local --get gc.autoDetach)" = false
+done
+check "set when brew update ran" logged "updatecfg brew=false core=false"
+check "plan shows it" has "git config maintenance.autoDetach false and gc.autoDetach false"
+before="$(snapshot)"; : >"$LOG"
+run_install
+check "re-run: nothing to change" has "Nothing to change"
+check "re-run: no git config writes" bash -c "! grep -qE 'config (maintenance|gc)\.autoDetach false' '$LOG'"
+check "re-run: no change" test "$before" = "$(snapshot)"
+finish
+
+start "detach: already-set-up install missing the setting: a small listed change, then idempotent"
+NO_DETACH_CFG=1 make_existing "$FORK_URL"
+run_install
+check "exit 0" test "$RC" -eq 0
+check "not 'Nothing to change'" no_text "Nothing to change"
+check "plan lists brew repo" has "in $P/Homebrew: git config maintenance.autoDetach false"
+check "plan lists core" has "in $(core_dir): git config maintenance.autoDetach false"
+check "brew set" test "$("$REAL_GIT" -C "$P/Homebrew" config --local --get maintenance.autoDetach)" = false
+check "core gc set" test "$("$REAL_GIT" -C "$(core_dir)" config --local --get gc.autoDetach)" = false
+check "no brew update just for this" bash -c "! grep -q '^brew update' '$LOG'"
+run_install
+check "re-run: nothing to change" has "Nothing to change"
+finish
+
+start "detach: switch and tap paths set it in the core repo"
+NO_DETACH_CFG=1 make_existing "$UPSTREAM_URL"
+run_install
+check "exit 0" test "$RC" -eq 0
+check "core (switched) gc.autoDetach" test "$("$REAL_GIT" -C "$(core_dir)" config --local --get gc.autoDetach)" = false
+check "brew (checkout) maintenance.autoDetach" test "$("$REAL_GIT" -C "$P/Homebrew" config --local --get maintenance.autoDetach)" = false
+finish
+
+start "detach: API-mode install (core tapped by the installer) gets it too"
+NO_DETACH_CFG=1 make_existing none
+run_install
+check "exit 0" test "$RC" -eq 0
+check "tapped core" test "$("$REAL_GIT" -C "$(core_dir)" config --local --get maintenance.autoDetach)" = false
 finish
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

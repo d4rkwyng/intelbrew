@@ -63,6 +63,15 @@ With `--yes` (or `INTELBREW_YES=1`) it always switches in place.
 It refuses if tracked files there have uncommitted changes. It warns if the fork's newest
 tag is more than one release behind upstream's.
 
+## Git maintenance setting
+
+In both the Homebrew/brew clone and the homebrew/core tap it sets `maintenance.autoDetach`
+and `gc.autoDetach` to `false` in the repo's own git config (shown in the plan). After a
+fetch, git starts auto maintenance in a detached background process that inherits
+`brew update`'s lock, so the next `brew update` fails with "Another `brew update` process
+is already running". With these set, git runs that maintenance in the foreground. An
+install that lacks them gets this as a small change on re-run; once set, nothing changes.
+
 ## Shell profile
 
 It puts the three `export` lines from the [README](../README.md#how-it-works) in:

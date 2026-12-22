@@ -604,6 +604,28 @@ fi
 
 plan_profiles
 
+# git runs auto maintenance (`git maintenance run --auto --detach`) after a fetch, and the
+# detached process inherits brew update's lock file descriptor, so the NEXT `brew update`
+# fails with "Another brew update process is already running". Setting autoDetach to false
+# in the repo runs it in the foreground instead. (maintenance.autoDetach falls back to
+# gc.autoDetach; old git ignores unknown keys.) bin/brew filters the environment, so
+# GIT_CONFIG_* can't do this; repo config does.
+detach_off() {  # detach_off <repo>: are both keys already false in the repo's own config?
+  [[ "$(git -C "$1" config --local --get maintenance.autoDetach 2>/dev/null || true)" == false &&
+     "$(git -C "$1" config --local --get gc.autoDetach 2>/dev/null || true)" == false ]]
+}
+set_detach_off() {
+  run git -C "$1" config maintenance.autoDetach false
+  run git -C "$1" config gc.autoDetach false
+}
+fix_brew=0; fix_core=0
+if [[ "$mode" == "fresh" ]]; then fix_brew=1
+elif [[ -d "$brew_repo/.git" ]] && ! detach_off "$brew_repo"; then fix_brew=1
+fi
+if [[ "$core_action" != none ]]; then fix_core=1
+elif [[ -d "$core/.git" ]] && ! detach_off "$core"; then fix_core=1
+fi
+
 # ---- 3c. optional: homebrew/cask ---------------------------------------------------
 # In git mode `brew install --cask X` finds nothing until homebrew/cask is tapped (a full
 # clone of upstream Homebrew/homebrew-cask). Optional: whenever it isn't tapped, asked
@@ -841,7 +863,8 @@ env_is_current() {  # does the shell that started the installer already have all
 }
 
 say "macOS $macos, $arch. Homebrew: $mode install at $PREFIX."
-if [[ "$core_action" == "none" && ${#profile_changes[@]} -eq 0 && "$brew_action" == none && "$cask_action" != tap ]]; then
+if [[ "$core_action" == "none" && ${#profile_changes[@]} -eq 0 && "$brew_action" == none && "$cask_action" != tap &&
+     "$fix_brew" == 0 && "$fix_core" == 0 ]]; then
   if (( ${#targets[@]} > 0 )); then
     if (( ${#targets[@]} == 1 )); then
       target_text="${targets[0]} has"
@@ -906,6 +929,9 @@ case "$core_action" in
           printf '    fetch it and check out its main: local branch "main" is reset to origin/main;\n'
           printf '    any local commits on it are discarded (the tree is clean, checked above)\n' ;;
 esac
+detach_note='git config maintenance.autoDetach false and gc.autoDetach false (git'"'"'s auto maintenance then runs in the foreground, so it cannot hold the lock of the next brew update)'
+(( fix_brew == 0 )) || printf '  in %s: %s\n' "$brew_repo" "$detach_note"
+(( fix_core == 0 )) || printf '  in %s: %s\n' "${core:-the homebrew/core tap}" "$detach_note"
 case "$cask_action" in
   tap)      printf '  brew tap homebrew/cask: full clone of Homebrew/homebrew-cask (%s), for brew install --cask\n' "$CASK_SIZE" ;;
   declined) printf '  casks: not enabled (brew install --cask needs them; run this again with --casks to add them)\n' ;;
@@ -976,6 +1002,7 @@ case "$brew_action" in
     run git -C "$brew_repo" checkout --force -B stable "refs/tags/$fork_tag"
     verify_brew ;;
 esac
+(( fix_brew == 0 )) || set_detach_off "$brew_repo"
 [[ "$mode" == "existing" ]] || core="$("$BREW" --repository homebrew/core)"
 
 case "$core_action" in
@@ -991,6 +1018,8 @@ case "$core_action" in
     [[ "$(git -C "$core" rev-parse HEAD)" == "$(git -C "$core" rev-parse origin/main)" ]] \
       || die "$core is not at the fork's main after the switch. Setup FAILED." ;;
 esac
+
+(( fix_core == 0 )) || set_detach_off "$core"
 
 verify_core() {
   local url
