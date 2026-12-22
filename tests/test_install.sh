@@ -92,10 +92,24 @@ read -r reply || true
 rm -rf "$2/bin/brew" "$2/Homebrew"
 U
 S
+# stat: STUB_OWNER=<user> makes `stat -f %Su <path>` print that user (a dir owned by
+# someone else; the tests can't chown). id: STUB_GROUPS="<groups>" replaces `id -Gn`.
+cat >"$STUBS/stat" <<'S'
+#!/bin/bash
+if [[ -n "${STUB_OWNER:-}" && "$1 $2" == "-f %Su" ]]; then echo "$STUB_OWNER"; exit 0; fi
+exec /usr/bin/stat "$@"
+S
+cat >"$STUBS/id" <<'S'
+#!/bin/bash
+if [[ -n "${STUB_GROUPS:-}" && "${1:-}" == "-Gn" ]]; then echo "$STUB_GROUPS"; exit 0; fi
+exec /usr/bin/id "$@"
+S
 cat >"$STUBS/git" <<S
 #!/bin/bash
 echo "git \$*" >>"\$STUB_LOG"
 [[ -z "\${STUB_EAT_STDIN:-}" ]] || cat >>"\$STUB_LOG.stdin"
+# STUB_GIT_FAIL=<text>: any git call whose arguments contain <text> fails (offline, say).
+if [[ -n "\${STUB_GIT_FAIL:-}" && " \$* " == *"\$STUB_GIT_FAIL"* ]]; then echo "fatal: stub: \$STUB_GIT_FAIL failed" >&2; exit 128; fi
 exec "$REAL_GIT" "\$@"
 S
 cat >"$STUBS/brew-impl" <<S
@@ -151,6 +165,8 @@ echo "intelbrew banner patch" >"$ROOT/brewsrc/PATCH"
 BREW_UP_TAG="$("$REAL_GIT" -C "$ROOT/brewup.git" rev-parse 7.0.11)"
 BREW_FORK_TAG="$("$REAL_GIT" -C "$ROOT/brewfork.git" rev-parse 7.0.11)"
 BREW_FORK_MAIN="$("$REAL_GIT" -C "$ROOT/brewfork.git" rev-parse main)"
+# The real fork's default branch is `intelbrew` (its `main` is a stale mirror).
+"$REAL_GIT" -C "$ROOT/brewfork.git" symbolic-ref HEAD refs/heads/intelbrew
 
 # ---- harness ---------------------------------------------------------------------
 new_case() {   # fresh HOME + prefix for one test case; sets T, H, P, LOG
@@ -816,7 +832,8 @@ start "item 8: brew update leaving brew off the tag (developer mode): warns"
 make_existing "$UPSTREAM_URL"
 run_install STUB_UPDATE_BREW_REF="$BREW_FORK_MAIN"
 check "exit 0" test "$RC" -eq 0
-check "warns" has "not the fork's release tag 7.0.11. If you have HOMEBREW_DEVELOPER set"
+check "warns" has "not the fork's release tag 7.0.11."
+check "warning is accurate: developer mode follows the default branch" has 'developer mode (HOMEBREW_DEVELOPER) brew update follows the fork'"'"'s default branch `intelbrew`'
 finish
 
 start "item 9: no future-option comment, the fork is the brew remote"
@@ -1357,6 +1374,159 @@ PIPE_SRC=""; NO_CTTY=0
 check "nonzero" test "$RC" -ne 0
 check "stopped at the terminal check" has "No terminal to ask for confirmation"
 check "nothing ran" nothing_ran
+finish
+
+# ---- user tests 2026-12-22 -------------------------------------------------------
+no_tty="$ROOT/no-such-dir/tty"   # a terminal that can't be opened
+
+start "usertest 1: Apple Silicon without a terminal is told it is Apple Silicon"
+run_install INTELBREW_YES=0 INTELBREW_TTY_IN="$no_tty" STUB_ARCH=arm64
+check "nonzero" test "$RC" -ne 0
+check "says Apple Silicon" has "Apple Silicon"
+check "does not blame the missing terminal" no_text "No terminal to ask for confirmation"
+check "does not suggest --yes" no_text "pass --yes"
+finish
+
+start "usertest 1: Rosetta without a terminal is told it is Apple Silicon"
+run_install INTELBREW_YES=0 INTELBREW_TTY_IN="$no_tty" STUB_TRANSLATED=1
+check "nonzero" test "$RC" -ne 0
+check "says Apple Silicon" has "Apple Silicon"
+check "does not blame the missing terminal" no_text "No terminal to ask for confirmation"
+finish
+
+start "usertest 1: Intel Mac without a terminal still gets the terminal message"
+run_install INTELBREW_YES=0 INTELBREW_TTY_IN="$no_tty"
+check "nonzero" test "$RC" -ne 0
+check "says no terminal" has "No terminal to ask for confirmation"
+finish
+
+start "usertest 2: switching an upstream brew points origin/HEAD at the fork's default branch"
+make_existing "$UPSTREAM_URL" upstream
+check "precondition: origin/HEAD is origin/main" test "$("$REAL_GIT" -C "$P/Homebrew" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main
+run_install
+check "exit 0" test "$RC" -eq 0
+check "origin/HEAD follows the fork's default branch" test "$("$REAL_GIT" -C "$P/Homebrew" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/intelbrew
+check "ran set-head" logged "git -C $P/Homebrew remote set-head origin --auto"
+check "set-head after the fetch" bash -c "a=\$(grep -n 'fetch --force --tags origin' '$LOG' | head -1 | cut -d: -f1); b=\$(grep -n 'remote set-head origin --auto' '$LOG' | head -1 | cut -d: -f1); [[ -n \$a && -n \$b && \$a -lt \$b ]]"
+finish
+
+start "usertest 2: the plan shows the origin/HEAD step"
+make_existing "$UPSTREAM_URL" upstream
+interactive 'S\nno\n'
+check "plan shows set-head" has "git remote set-head origin --auto"
+finish
+
+start "usertest 2: set-head failing (offline) warns and carries on"
+make_existing "$UPSTREAM_URL" upstream
+run_install STUB_GIT_FAIL="remote set-head"
+check "exit 0" test "$RC" -eq 0
+check "warns about origin/HEAD" has "origin/HEAD"
+check "brew at the fork tag" brew_at_fork_tag
+check "brew update still ran" logged "brew update"
+finish
+
+start "usertest 3: Homebrew owned by another user: stops before any plan, changes nothing"
+make_existing "$FORK_URL"
+before="$(snapshot)"
+run_install STUB_OWNER=someoneelse
+check "nonzero" test "$RC" -ne 0
+check "names the owner" has "belongs to user someoneelse"
+check "says to run as that user" has "Run the installer as someoneelse"
+check "says nothing was changed" has "Nothing was changed"
+check "no plan" no_text "Plan:"
+check "no wrong facts" no_text "origin ?"
+check "no raw git fatal" no_text "not in a git directory"
+check "no git probes of the repo" bash -c "! grep -qE '^git -C $P/Homebrew' '$LOG'"
+check "tree unchanged" test "$before" = "$(snapshot)"
+check "no profile written" test ! -e "$H/.zshenv"
+finish
+
+start "usertest 3: Homebrew owned by me is not refused"
+make_existing "$FORK_URL"
+run_install
+check "exit 0" test "$RC" -eq 0
+check "no owner message" no_text "belongs to user"
+finish
+
+start "usertest 3: fresh install needing sudo as a non-admin: says so up front"
+mkdir -p "$P/lib"; chmod 555 "$P/lib"
+run_install STUB_GROUPS="staff everyone localaccounts"
+chmod 755 "$P/lib"
+check "nonzero" test "$RC" -ne 0
+check "says not an administrator" has "not an administrator"
+check "no plan" no_text "Plan:"
+check "no sudo attempt" bash -c "! grep -q '^sudo' '$LOG'"
+check "no clone" test ! -e "$P/Homebrew"
+finish
+
+start "usertest 3: fresh install, admin, sudo needed: plan, no admin complaint"
+mkdir -p "$P/lib"; chmod 555 "$P/lib"
+interactive 'no\n' STUB_GROUPS="staff admin everyone"
+chmod 755 "$P/lib"
+check "no admin complaint" no_text "not an administrator"
+check "plan shown" has "Plan:"
+finish
+
+start "usertest 3: fresh install needing no sudo: group check not made"
+run_install STUB_GROUPS="staff everyone"
+check "exit 0" test "$RC" -eq 0
+check "no admin complaint" no_text "not an administrator"
+finish
+
+start "usertest 4: leftover dirs owned by someone else under the prefix are in the plan"
+mkdir -p "$P/lib/python3.10/site-packages" "$P/lib/pkgconfig" "$P/lib/otherpkg" "$P/lib/python3.11/site-packages" "$P/share/man/man1" "$P/etc/bash_completion.d"
+chmod 555 "$P/lib/python3.10/site-packages" "$P/lib/pkgconfig" "$P/lib/otherpkg" "$P/share/man/man1"
+interactive 'no\n' STUB_GROUPS="staff admin everyone"
+chmod 755 "$P/lib/python3.10/site-packages" "$P/lib/pkgconfig" "$P/lib/otherpkg" "$P/share/man/man1"
+check "plan lists site-packages" has "$P/lib/python3.10/site-packages"
+check "plan lists lib/pkgconfig" has "$P/lib/pkgconfig"
+check "plan lists share/man/man1" has "$P/share/man/man1"
+chown_line="$(grep -F 'change owner to' <<<"$OUT")"
+check "writable site-packages not listed" bash -c '[[ "$1" != *"python3.11"* ]]' _ "$chown_line"
+check "unrelated dir (lib/otherpkg) not touched" bash -c '[[ "$1" != *otherpkg* ]]' _ "$chown_line"
+check "nothing deleted" test -d "$P/lib/python3.10/site-packages"
+finish
+
+start "usertest 4: the chown list is passed to sudo (non-recursive)"
+# A sudo that works, logged, for this case only.
+mkdir -p "$T/sudo-ok"
+cat >"$T/sudo-ok/sudo" <<'SU'
+#!/bin/bash
+echo "sudo $*" >>"$STUB_LOG"
+[[ "$1" == chown || "$1" == chmod ]] && exit 0   # pretend; no root in tests
+exec "$@"
+SU
+chmod +x "$T/sudo-ok/sudo"
+mkdir -p "$P/lib/python3.10/site-packages"; chmod 555 "$P/lib/python3.10/site-packages"
+run_install STUB_GROUPS="staff admin everyone" PATH="$T/sudo-ok:$STUBS:/usr/bin:/bin:/usr/sbin:/sbin"
+chmod 755 "$P/lib/python3.10/site-packages"
+check "chown includes site-packages" bash -c "grep -E '^sudo chown .* $P/lib/python3.10/site-packages' '$LOG' | grep -qv -- ' -R '"
+finish
+
+start "usertest 5: README go-back steps repair origin/HEAD and drop the local intelbrew branch"
+check "set-head step" grep -qF 'remote set-head origin --auto' "$HERE/../README.md"
+check "branch -D step" grep -qF 'branch -D intelbrew' "$HERE/../README.md"
+readme_steps() { awk '/How do I go back to upstream/{f=1} f' "$HERE/../README.md" | grep -oE 'set-url|set-head|branch -D|^brew update' | head -4 | tr '\n' ','; }
+check "order: set-url, set-head, branch -D, update" test "$(readme_steps)" = "set-url,set-head,branch -D,brew update,"
+finish
+
+start "usertest 6: README explains bash non-interactive shells"
+check "mentions bash -c, cron and ssh" bash -c 'grep -F "bash -c" "$1" | grep -q cron && grep -qF "ssh host" "$1"' _ "$HERE/../README.md"
+check "mentions upstream API fallback" grep -qiE "falls? back to .*API" "$HERE/../README.md"
+finish
+
+start "usertest 7: two bash files: grammatical 'Already set up' line"
+SH=/bin/bash run_install
+SH=/bin/bash run_install
+check "exit 0" test "$RC" -eq 0
+check "'A and B have'" has "$H/.bash_profile and $H/.bashrc have all three settings"
+check "no 'B has'" no_text ".bashrc has all three"
+finish
+
+start "usertest 7: one zsh file keeps 'has'"
+run_install
+run_install
+check "'has'" has "$H/.zshenv has all three settings"
 finish
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

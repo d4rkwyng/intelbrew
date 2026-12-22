@@ -44,9 +44,11 @@
 #     "stable" (`git checkout --force -B stable refs/tags/X`, ~331). This installer
 #     does the same, and deletes local N.N.N tags newer than the fork's newest
 #     (upstream's unpatched copies), which brew would otherwise pick.
-#     Exception (~595-602): with HOMEBREW_DEVELOPER, or once a developer command has
-#     run (git config homebrew.devcmdrun), `brew update` follows the fork's default
-#     branch instead of tags.
+#     Exception (~595-602): in developer mode (HOMEBREW_DEVELOPER; older brew fork
+#     releases also after any developer command, git config homebrew.devcmdrun),
+#     `brew update` follows the fork's default branch (`intelbrew`) instead of tags.
+#     That is why the installer runs `git remote set-head origin --auto`: a stock clone's
+#     origin/HEAD points at origin/main, the fork's stale mirror branch.
 #   - formula.rb (Formula#outdated_kegs): a keg is only outdated when the formula's
 #     pkg_version is greater, so brew never "upgrades" a newer keg down to the fork's.
 #   - extend/os/mac/utils/bottles.rb (find_matching_tag): brew pours the bottle for
@@ -177,14 +179,6 @@ EOF
 # ---- 1. system checks (nothing is changed) ------------------------------------
 [[ "$(uname -s)" == "Darwin" ]] || die "Intelbrew is for macOS only."
 [[ "$(id -u)" -ne 0 ]] || die "Don't run this as root or with sudo. It asks for sudo itself if it needs it."
-if [[ "$ASSUME_YES" != "1" ]]; then
-  # No terminal at all (CI, ssh without -t, launchd): opening /dev/tty fails. Stop
-  # here rather than hang, or read answers from a pipe.
-  { : <"$TTY_IN"; } 2>/dev/null \
-    || die "No terminal to ask for confirmation ($TTY_IN can't be opened: CI, or ssh without -t?). Run it from Terminal, or pass --yes (piped: curl -fsSL https://intelbrew.sh | bash -s -- --yes). Nothing was changed."
-  exec 3<"$TTY_IN" 4>"$TTY_OUT"
-fi
-
 arch="$(uname -m)"
 translated="$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
 arm64_hw="$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
@@ -192,6 +186,16 @@ if [[ "$arch" == "arm64" || "$translated" == "1" || "$arm64_hw" == "1" ]]; then
   die "This is an Apple Silicon Mac (including under Rosetta). Intelbrew is for Intel Macs only; use the official installer from https://brew.sh."
 fi
 [[ "$arch" == "x86_64" ]] || die "Unsupported architecture: $arch"
+
+# After the architecture checks, so that an Apple Silicon Mac without a terminal is told
+# what it is, not to pass --yes.
+if [[ "$ASSUME_YES" != "1" ]]; then
+  # No terminal at all (CI, ssh without -t, launchd): opening /dev/tty fails. Stop
+  # here rather than hang, or read answers from a pipe.
+  { : <"$TTY_IN"; } 2>/dev/null \
+    || die "No terminal to ask for confirmation ($TTY_IN can't be opened: CI, or ssh without -t?). Run it from Terminal, or pass --yes (piped: curl -fsSL https://intelbrew.sh | bash -s -- --yes). Nothing was changed."
+  exec 3<"$TTY_IN" 4>"$TTY_OUT"
+fi
 
 # Minimum version only. Sequoia, Tahoe and later (including OpenCore Legacy Patcher
 # installs) are fine: brew uses Sonoma bottles on newer macOS. No model allow-list.
@@ -429,6 +433,14 @@ if [[ -e "$BREW" || ( -e "$REPOSITORY" && "$repo_empty" == 0 ) ]]; then
   [[ -x "$BREW" && -d "$REPOSITORY/.git" ]] \
     || die "Found a partial Homebrew ($BREW or $REPOSITORY missing or not a git checkout). Fix or remove it yourself, then run this again."
   mode=existing
+  # Homebrew belonging to another user: git refuses its repositories ("dubious
+  # ownership"), every probe below would fail silently and the plan would state wrong
+  # facts. Stop before any of that.
+  repo_owner="$(stat -f %Su "$REPOSITORY" 2>/dev/null || true)"
+  me="$(id -un)"
+  if [[ -n "$repo_owner" && "$repo_owner" != "$me" ]]; then
+    die "The Homebrew at $PREFIX belongs to user $repo_owner, and you are $me. Run the installer as $repo_owner, or, as an administrator, see https://github.com/d4rkwyng/intelbrew/blob/main/docs/installer.md#several-users-on-one-mac. Nothing was changed."
+  fi
   # Tell the user what is already there, and let them switch it in place,
   # uninstall it first, or stop. Uninstalling is never done unattended.
   existing_version="$("$BREW" --version 2>/dev/null | head -1 || true)"
@@ -651,6 +663,14 @@ fi
 # ---- 4. plan ---------------------------------------------------------------------
 dirs=(Homebrew bin etc include lib sbin share opt var Cellar Caskroom Frameworks
       share/zsh share/zsh/site-functions var/homebrew var/homebrew/linked)
+# Existing subdirectories brew needs to write to (Keg.must_be_writable_directories in
+# Homebrew/brew, keg.rb), e.g. left behind by someone else's uninstall. They are not
+# created here, only chowned when they exist and aren't writable.
+extra_dirs=(etc/bash_completion.d lib/cps lib/pkgconfig share/aclocal share/doc share/info
+            share/locale share/man share/man/man1 share/man/man2 share/man/man3
+            share/man/man4 share/man/man5 share/man/man6 share/man/man7 share/man/man8
+            share/cps share/fish share/fish/vendor_completions.d
+            share/fish/vendor_functions.d share/pwsh share/pwsh/completions var/log libexec)
 missing=()
 unwritable=()
 if [[ "$mode" == "fresh" ]]; then
@@ -659,6 +679,19 @@ if [[ "$mode" == "fresh" ]]; then
     elif [[ ! -w "$PREFIX/$d" ]]; then unwritable+=("$PREFIX/$d")
     fi
   done
+  # lib/python*/site-packages: brew's doctor checks them too.
+  for d in "${extra_dirs[@]}" "$PREFIX"/lib/python*/site-packages; do
+    d="${d#"$PREFIX"/}"
+    if [[ -d "$PREFIX/$d" && ! -L "$PREFIX/$d" && ! -w "$PREFIX/$d" ]]; then unwritable+=("$PREFIX/$d"); fi
+  done
+  # sudo is needed to create under an unwritable prefix, or to chown anything. Say so
+  # now if this user isn't an administrator, instead of a bare "sudo: a password is
+  # required" after the plan was accepted.
+  if { (( ${#missing[@]} > 0 )) && [[ ! -w "$PREFIX" ]]; } || (( ${#unwritable[@]} > 0 )); then
+    if groups_of_me="$(id -Gn 2>/dev/null)" && [[ " $groups_of_me " != *" admin "* ]]; then
+      die "This needs sudo (to create or take ownership of directories under $PREFIX), and $(id -un) is not an administrator of this Mac. Run the installer as an administrator account instead, or ask one to run it. Nothing was changed."
+    fi
+  fi
 fi
 
 # Installed formulae the fork can't serve as-is. Needs homebrew/core on the fork,
@@ -791,7 +824,12 @@ env_is_current() {  # does the shell that started the installer already have all
 say "macOS $macos, $arch. Homebrew: $mode install at $PREFIX."
 if [[ "$core_action" == "none" && ${#profile_changes[@]} -eq 0 && "$brew_action" == none && "$cask_action" != tap ]]; then
   if (( ${#targets[@]} > 0 )); then
-    say "Already set up: Homebrew/brew comes from $BREW_GIT_REMOTE${fork_tag:+ ($fork_tag)}, homebrew/core from $CORE_GIT_REMOTE, and ${targets[*]} has all three settings. Nothing to change."
+    if (( ${#targets[@]} == 1 )); then
+      target_text="${targets[0]} has"
+    else
+      target_text="$(printf '%s and ' "${targets[@]}")"; target_text="${target_text% and } have"
+    fi
+    say "Already set up: Homebrew/brew comes from $BREW_GIT_REMOTE${fork_tag:+ ($fork_tag)}, homebrew/core from $CORE_GIT_REMOTE, and $target_text all three settings. Nothing to change."
   else
     say "Homebrew/brew already comes from $BREW_GIT_REMOTE and homebrew/core from $CORE_GIT_REMOTE. Nothing to change."
     warn "Unrecognised login shell (${SHELL:-unset}). Make sure its startup file has:"
@@ -839,7 +877,8 @@ case "$brew_action" in
       printf '    brew update would otherwise pick): %s\n' "${stale_tags[*]}"
     fi
     printf '    fetch its tags and check out release tag %s as branch "stable" (as brew update\n' "$fork_tag"
-    printf '    does; tracked files are clean, checked above)\n' ;;
+    printf '    does; tracked files are clean, checked above)\n'
+    printf '    git remote set-head origin --auto (origin/HEAD follows the fork'"'"'s default branch)\n' ;;
 esac
 case "$core_action" in
   tap)    printf '  brew tap homebrew/core: full clone of %s (about 1.3 GB)\n' "$CORE_GIT_REMOTE" ;;
@@ -903,6 +942,11 @@ case "$brew_action" in
     fi
     # --force: the fork's tag X replaces a local upstream tag X (same as brew update).
     run git -C "$brew_repo" fetch --force --tags origin
+    # A stock clone keeps origin/HEAD -> origin/main, but the fork's `main` is a stale
+    # mirror: its default branch is `intelbrew`. Without this, developer-mode
+    # `brew update` follows the stale one. Offline or refused: not worth failing for.
+    run git -C "$brew_repo" remote set-head origin --auto \
+      || warn "Could not update origin/HEAD (git remote set-head origin --auto failed). Homebrew/brew is set up; to fix it later, run: git -C \"$brew_repo\" remote set-head origin --auto"
     for t in ${stale_tags[@]+"${stale_tags[@]}"}; do
       run git -C "$brew_repo" tag -d "$t"
     done
@@ -946,9 +990,9 @@ if (( need_update )); then
     is_brew_fork "$(git -C "$brew_repo" config --get remote.origin.url 2>/dev/null || true)" \
       || die "Homebrew/brew's origin is '$(origin_of "$brew_repo")' after brew update, not $BREW_GIT_REMOTE. Setup FAILED."
     if [[ "$(git -C "$brew_repo" rev-parse -q --verify 'HEAD^{commit}')" != "$(git -C "$brew_repo" rev-parse -q --verify "refs/tags/$fork_tag^{commit}" 2>/dev/null || true)" ]]; then
-      # cmd/update.sh ~595-602: developers (HOMEBREW_DEVELOPER, or after any developer
-      # command) follow the fork's default branch, not its release tags.
-      warn "After brew update, Homebrew/brew is at $(git -C "$brew_repo" describe --tags --always 2>/dev/null), not the fork's release tag $fork_tag. If you have HOMEBREW_DEVELOPER set or have run a developer command, brew update follows the fork's default branch instead of release tags."
+      # cmd/update.sh ~595-602: developer mode follows the fork's default branch, not its
+      # release tags. (Older brew fork releases also did so after any developer command.)
+      warn "After brew update, Homebrew/brew is at $(git -C "$brew_repo" describe --tags --always 2>/dev/null), not the fork's release tag $fork_tag. In developer mode (HOMEBREW_DEVELOPER) brew update follows the fork's default branch \`intelbrew\` instead of release tags; unset HOMEBREW_DEVELOPER to follow releases again."
     fi
   fi
 fi

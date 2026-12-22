@@ -160,6 +160,14 @@ dropped (see [DROPPED.md](DROPPED.md)); or it can't be built on our Sonoma build
 example because it needs a full Xcode or a newer toolchain (currently this includes
 `node`). Formulae that depend on an unbuildable one get no Intelbrew bottle either.
 
+### `brew` ignores Intelbrew from `bash -c`, cron or `ssh host brew ...`
+
+bash reads `~/.bash_profile` and `~/.bashrc` only in login or interactive shells, so
+`bash -c '...'`, cron jobs and `ssh host command` never see the three settings. brew then
+falls back to upstream's API mode (no Intelbrew bottles). Set the three variables in the
+environment of the cron job or ssh command (for example `export` them at the top of the
+script), or use zsh, whose `~/.zshenv` every zsh reads.
+
 ### How do I go back to upstream Homebrew?
 
 Remove the three `export` lines from your shell startup files (zsh: `~/.zshenv`; bash:
@@ -168,8 +176,15 @@ which `grep -n HOMEBREW_ ~/.z* ~/.bash* ~/.profile` lists), open a new terminal,
 
 ```sh
 git -C "$(brew --repository)" remote set-url origin https://github.com/Homebrew/brew
+git -C "$(brew --repository)" remote set-head origin --auto
+git -C "$(brew --repository)" branch -D intelbrew 2>/dev/null
 brew update
 ```
+
+The `set-head` line matters: without it `brew update` still looks for the fork's
+`intelbrew` branch and fails with `couldn't find remote ref refs/heads/intelbrew`. The
+`branch -D` line removes a leftover local `intelbrew` branch (it prints nothing if there
+is none).
 
 Optionally, delete the core clone: `brew untap homebrew/core`.
 
