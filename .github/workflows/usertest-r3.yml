@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        s: [coverage]
+        s: [redis]
     steps:
       - uses: actions/checkout@v4
       - name: run
@@ -63,6 +63,13 @@ jobs:
             echo "== official uninstall"
             NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)" -- --force 2>&1 | tail -15
             echo "== leftovers"; ls -la /usr/local 2>&1; grep -n -i -E "brew|intelbrew" ~/.zprofile ~/.zshrc ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null
+            ;;
+          redis)
+            ZL 'brew install redis' 2>&1 | grep -E "Pouring|Error|Warning" | head
+            ZL 'redis-server --version; file $(brew --prefix redis)/bin/redis-server; otool -L $(brew --prefix redis)/bin/redis-server'
+            echo "== foreground server"; ZL 'redis-server --port 6390 --daemonize no --save "" > /tmp/rs.log 2>&1 & sleep 5; cat /tmp/rs.log | tail -25; redis-cli -p 6390 ping; redis-cli -h localhost -p 6390 ping; redis-cli -h ::1 -p 6390 ping'
+            echo "== services"; ZL 'brew services start redis; sleep 10; brew services info redis; cat $(brew --prefix)/var/log/redis.log 2>/dev/null | tail -25; ls -la $(brew --prefix)/var/log/ $(brew --prefix)/etc/redis.conf; redis-cli ping'
+            echo "== launchd"; launchctl print gui/$(id -u)/sh.brew.redis 2>&1 | grep -E "state|last exit|program" | head
             ;;
           coverage)
             curl -fsSL https://formulae.brew.sh/api/analytics/install-on-request/30d.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join([i["formula"] for i in d["items"] if "/" not in i["formula"]][:400]))' > "$R/top400.txt"
