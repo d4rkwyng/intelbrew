@@ -730,15 +730,35 @@ if [[ "$mode" == "fresh" ]]; then
   # Other directories under the Homebrew dirs that this user can't write (leftovers of
   # someone else's install, e.g. etc/openssl@4): NOT changed, since other software may
   # live in /usr/local. Reported in the plan with the command that fixes Homebrew's own.
+  # Only the topmost unwritable directory of a subtree is reported (find lists a parent
+  # before its children), and Cellar/Caskroom only to depth 1 (the kegs), so a big Cellar
+  # costs one test per keg, not one per file.
   foreign_dirs=()
   for t in etc lib share var opt include bin sbin Cellar Caskroom Frameworks; do
     [[ -d "$PREFIX/$t" && ! -L "$PREFIX/$t" ]] || continue
+    scan_depth=3
+    case "$t" in Cellar|Caskroom) scan_depth=1 ;; esac
+    pruned=""
     while IFS= read -r -d '' d; do
+      [[ -z "$pruned" || "$d" != "$pruned"* ]] || continue
       [[ ! -L "$d" && ! -w "$d" ]] || continue
       known=0
       for u in ${unwritable[@]+"${unwritable[@]}"}; do [[ "$u" != "$d" ]] || known=1; done
-      (( known )) || foreign_dirs+=("$d")
-    done < <(find "$PREFIX/$t" -xdev -maxdepth 3 -type d -print0 2>/dev/null)
+      (( known )) && continue
+      foreign_dirs+=("$d"); pruned="$d/"
+    done < <(find "$PREFIX/$t" -xdev -maxdepth "$scan_depth" -type d -print0 2>/dev/null)
+  done
+  # Who owns them: another (non-root) user's leftovers can be taken over with chown; root's
+  # may belong to other software; yours only lack the write bit.
+  foreign_other=(); foreign_root=(); foreign_mine=()
+  me_name="$(id -un)"
+  for d in ${foreign_dirs[@]+"${foreign_dirs[@]}"}; do
+    o="$(stat -f %Su "$d" 2>/dev/null || true)"
+    case "$o" in
+      root) foreign_root+=("$d") ;;
+      "$me_name"|"") foreign_mine+=("$d") ;;
+      *) foreign_other+=("$d") ;;
+    esac
   done
   # sudo is needed to create under an unwritable prefix, or to chown anything. Say so
   # now if this user isn't an administrator, instead of a bare "sudo: a password is
@@ -924,15 +944,33 @@ if [[ "$mode" == "fresh" ]]; then
   (( ${#missing[@]} == 0 ))    || printf '  create, owned by %s:admin (sudo if %s is not writable): %s\n' "$USER" "$PREFIX" "${missing[*]}"
   (( ${#unwritable[@]} == 0 )) || printf '  change owner to %s:admin, not recursive (sudo): %s\n' "$USER" "${unwritable[*]}"
   if (( ${#foreign_dirs[@]} > 0 )); then
-    shown=("${foreign_dirs[@]:0:10}")
-    printf '  WARNING: %d more director%s under %s %s not writable by %s and %s NOT changed\n' \
+    printf '  WARNING: %d more director%s under %s %s not writable by %s and %s NOT changed by this installer.\n' \
       "${#foreign_dirs[@]}" "$( (( ${#foreign_dirs[@]} == 1 )) && echo y || echo ies)" "$PREFIX" \
       "$( (( ${#foreign_dirs[@]} == 1 )) && echo is || echo are)" "$USER" "$( (( ${#foreign_dirs[@]} == 1 )) && echo is || echo are)"
-    printf '  (other software may live there): %s%s\n' "${shown[*]}" \
-      "$( (( ${#foreign_dirs[@]} > 10 )) && printf ' and %d more' $(( ${#foreign_dirs[@]} - 10 )))"
-    printf '  brew installs that write there will fail ("Permission denied") until they are fixed.\n'
-    printf '  If they are Homebrew leftovers, fix them yourself: sudo chown -R "%s":admin' "$USER"
-    printf ' %q' "${shown[@]}"; printf '\n'
+    printf '  Homebrew installs that write there will fail ("Permission denied") until this is fixed.\n'
+    show_dirs() {  # show_dirs <dir>...: at most 10 on the screen, the rest counted
+      local n=$# i=0 x
+      for x in "$@"; do
+        (( i < 10 )) || break
+        printf '      %q\n' "$x"; i=$((i + 1))
+      done
+      (( n <= 10 )) || printf '      and %d more\n' $((n - 10))
+    }
+    if (( ${#foreign_other[@]} > 0 )); then
+      printf '  Owned by another user (likely Homebrew leftovers), %d:\n' "${#foreign_other[@]}"
+      show_dirs "${foreign_other[@]}"
+      printf '    To fix, if they are Homebrew leftovers (covers all %d):\n      sudo chown -R "%s":admin' "${#foreign_other[@]}" "$USER"
+      printf ' %q' "${foreign_other[@]}"; printf '\n'
+    fi
+    if (( ${#foreign_root[@]} > 0 )); then
+      printf '  Owned by root; may belong to other software; check before changing (no command given), %d:\n' "${#foreign_root[@]}"
+      show_dirs "${foreign_root[@]}"
+    fi
+    if (( ${#foreign_mine[@]} > 0 )); then
+      printf '  Owned by you but without write permission, %d:\n' "${#foreign_mine[@]}"
+      show_dirs "${foreign_mine[@]}"
+      printf '    To fix: chmod -R u+w'; printf ' %q' "${foreign_mine[@]}"; printf '\n'
+    fi
   fi
   printf '  git clone %s %s\n' "$BREW_GIT_REMOTE" "$REPOSITORY"
   printf '    and check out its newest release tag %s as branch "stable" (as brew update does)\n' "$fork_tag"
