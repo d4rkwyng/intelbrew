@@ -131,7 +131,8 @@ Once core points at the fork, it lists:
 
 ## HOMEBREW_DEVELOPER
 
-In developer mode (`HOMEBREW_DEVELOPER` set), `brew update` follows the fork's default
+In developer mode (`HOMEBREW_DEVELOPER` set; with fork releases 7.0.22 and earlier, also
+once any developer command such as `brew test` or `brew linkage` has run), `brew update` follows the fork's default
 branch (`intelbrew`) instead of its release tags. Unset it to follow releases again. The
 installer warns if `brew update` leaves Homebrew/brew off the release tag.
 
