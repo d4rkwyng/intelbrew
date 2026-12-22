@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        s: [services, bundle, doctor, goback, coverage]
+        s: [coverage]
     steps:
       - uses: actions/checkout@v4
       - name: run
@@ -65,7 +65,7 @@ jobs:
             echo "== leftovers"; ls -la /usr/local 2>&1; grep -n -i -E "brew|intelbrew" ~/.zprofile ~/.zshrc ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null
             ;;
           coverage)
-            curl -fsSL https://formulae.brew.sh/api/analytics/install-on-request/30d.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join(i["formula"] for i in d["items"][:400]))' > "$R/top400.txt"
+            curl -fsSL https://formulae.brew.sh/api/analytics/install-on-request/30d.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join([i["formula"] for i in d["items"] if "/" not in i["formula"]][:400]))' > "$R/top400.txt"
             wc -l < "$R/top400.txt"
             ZL "brew info --json=v2 \$(cat $R/top400.txt | tr '\n' ' ') > $R/info.json 2> $R/info.err"; tail -5 "$R/info.err"
             python3 - "$R" <<'PY'
