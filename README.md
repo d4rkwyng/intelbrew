@@ -83,10 +83,11 @@ What you'll see:
 To check it worked, in the new Terminal window:
 
 ```sh
-brew config | grep GIT_REMOTE
+brew config | grep -E 'GIT_REMOTE|NO_INSTALL_FROM_API'
 ```
 
-Both lines should mention `d4rkwyng`. To check the core tap itself,
+You should see three lines: two that mention `d4rkwyng`, and
+`HOMEBREW_NO_INSTALL_FROM_API: set`. To check the core tap itself,
 `git -C "$(brew --repository homebrew/core)" remote get-url origin` should print the
 fork's URL. Then use `brew install` and `brew upgrade` as usual.
 
@@ -170,9 +171,11 @@ script), or use zsh, whose `~/.zshenv` every zsh reads.
 
 ### How do I go back to upstream Homebrew?
 
-Remove the three `export` lines from your shell startup files (zsh: `~/.zshenv`; bash:
-`~/.bash_profile` and `~/.bashrc`; the installer also rewrote any older copies elsewhere,
-which `grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null` lists), open a new terminal, and run:
+Remove the three `export` lines from your shell startup files (zsh: `~/.zshenv`, and
+`$ZDOTDIR/.zshenv` if you set `ZDOTDIR`; bash: `~/.bash_profile` (or `~/.bash_login` or
+`~/.profile` if that is the one you use) and `~/.bashrc`; the installer also rewrote any older copies elsewhere,
+which `grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.bashrc ~/.profile 2>/dev/null` lists; with `ZDOTDIR` set, check the same zsh files in `$ZDOTDIR` too), open a new
+terminal, and run:
 
 ```sh
 git -C "$(brew --repository)" remote set-url origin https://github.com/Homebrew/brew
@@ -186,7 +189,10 @@ The `set-head` line matters: without it `brew update` still looks for the fork's
 `branch -D` line removes a leftover local `intelbrew` branch (it prints nothing if there
 is none).
 
-Optionally, delete the core clone: `brew untap homebrew/core`.
+Then remove the fork's core clone: `brew untap homebrew/core`. Upstream Homebrew uses its
+API and doesn't need it, and a clone left behind still fetches from the fork. If brew
+says `Untapping homebrew/core is not allowed`, an `export` line is still being read:
+run the `grep` above again.
 
 More questions (newer formulae, updating, existing Homebrew, switching by hand) are in
 [docs/installer.md](docs/installer.md#more-questions).
