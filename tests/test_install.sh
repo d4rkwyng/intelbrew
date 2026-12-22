@@ -1667,5 +1667,58 @@ run_install INTELBREW_CASKS=0
 check "re-run: nothing to change" has "Nothing to change"
 finish
 
+# ---- VM2 retest 2026-12-22 -----------------------------------------------------
+start "retest 1: unwritable non-standard dirs are warned about, never chowned"
+mkdir -p "$P/etc/openssl@4/certs" "$P/var/homebrew/locks" "$P/etc/writable-ok"
+chmod 555 "$P/etc/openssl@4" "$P/var/homebrew/locks"
+interactive 'no\n' STUB_GROUPS="staff admin everyone"
+chmod 755 "$P/etc/openssl@4" "$P/var/homebrew/locks"
+check "WARNING in the plan" has "WARNING: 2 more directories under $P are not writable by"
+check "names openssl@4" has "$P/etc/openssl@4"
+check "names var/homebrew/locks" has "$P/var/homebrew/locks"
+check "gives the chown command" has "sudo chown -R \"$(id -un)\":admin"
+check "says installs will fail" has "will fail"
+check "writable dir not named" no_text "writable-ok"
+check "not in the chown list" bash -c '! grep -F "change owner to" <<<"$1" | grep -q openssl' _ "$OUT"
+check "no sudo run" bash -c "! grep -q '^sudo' '$LOG'"
+check "dirs still there" test -d "$P/etc/openssl@4/certs"
+finish
+
+start "retest 1: more than 10: names 10 and counts the rest"
+for i in 01 02 03 04 05 06 07 08 09 10 11 12; do mkdir -p "$P/etc/leftover$i"; chmod 555 "$P/etc/leftover$i"; done
+interactive 'no\n' STUB_GROUPS="staff admin everyone"
+chmod 755 "$P"/etc/leftover*
+check "count" has "WARNING: 12 more directories"
+check "and 2 more" has "and 2 more"
+finish
+
+start "retest 1: nothing foreign: no warning"
+mkdir -p "$P/etc/fine"
+run_install
+check "no warning" no_text "WARNING:"
+finish
+
+start "retest 2: a mode-000 dir (can't be entered) is still listed"
+mkdir -p "$P/lib/pkgconfig"; chmod 000 "$P/lib/pkgconfig"
+interactive 'no\n' STUB_GROUPS="staff admin everyone"
+chmod 755 "$P/lib/pkgconfig"
+check "listed for chown" bash -c 'grep -F "change owner to" <<<"$1" | grep -qF "$2/lib/pkgconfig"' _ "$OUT" "$P"
+finish
+
+start "retest 2: a dir that can't be entered behind a symlinked ancestor is skipped"
+mkdir -p "$T/outside/man1" "$P/share"; chmod 000 "$T/outside/man1"
+ln -s "$T/outside" "$P/share/man"
+interactive 'no\n' STUB_GROUPS="staff admin everyone"
+chmod 755 "$T/outside/man1"
+check "plan shown" has "Plan:"
+check "not listed for chown" bash -c '! grep -F "change owner to" <<<"$1" | grep -qF share/man' _ "$OUT"
+finish
+
+start "retest 3: README/installer grep commands have no zsh-glob trap"
+check "README: explicit list, 2>/dev/null" grep -qF 'grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null' "$HERE/../README.md"
+check "no ~/.z* glob in README, docs, install.sh" bash -c '! grep -nF "~/.z*" "$1"/README.md "$1"/docs/*.md "$1"/install.sh' _ "$HERE/.."
+check "no ~/.bash* glob" bash -c '! grep -nF "~/.bash*" "$1"/README.md "$1"/docs/*.md "$1"/install.sh' _ "$HERE/.."
+finish
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 (( fail == 0 )) || { printf 'failed: %s\n' "${failed_names[*]}"; exit 1; }

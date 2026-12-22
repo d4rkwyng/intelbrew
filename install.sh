@@ -714,9 +714,31 @@ if [[ "$mode" == "fresh" ]]; then
     [[ -d "$PREFIX/$d" && ! -L "$PREFIX/$d" && ! -w "$PREFIX/$d" ]] || continue
     # An ancestor symlink (share/man -> elsewhere) must not lead the chown outside the
     # prefix: only paths whose physical location is still under the physical prefix.
-    real_d="$(cd -P "$PREFIX/$d" 2>/dev/null && pwd -P)" || continue
-    [[ "$real_d" == "$real_prefix"/* ]] || continue
+    if real_d="$(cd -P "$PREFIX/$d" 2>/dev/null && pwd -P)"; then
+      [[ "$real_d" == "$real_prefix"/* ]] || continue
+    else
+      # Can't be entered (mode 700 or 000, owned by someone else: umask 077 leftovers),
+      # so its physical path is unknown. List it only if no component under the prefix
+      # is a symlink, i.e. it is physically where it looks.
+      p="$PREFIX"; symlinked=0
+      IFS=/ read -ra comps <<<"$d"
+      for c in "${comps[@]}"; do p="$p/$c"; [[ ! -L "$p" ]] || symlinked=1; done
+      (( symlinked == 0 )) || continue
+    fi
     unwritable+=("$PREFIX/$d")
+  done
+  # Other directories under the Homebrew dirs that this user can't write (leftovers of
+  # someone else's install, e.g. etc/openssl@4): NOT changed, since other software may
+  # live in /usr/local. Reported in the plan with the command that fixes Homebrew's own.
+  foreign_dirs=()
+  for t in etc lib share var opt include bin sbin Cellar Caskroom Frameworks; do
+    [[ -d "$PREFIX/$t" && ! -L "$PREFIX/$t" ]] || continue
+    while IFS= read -r -d '' d; do
+      [[ ! -L "$d" && ! -w "$d" ]] || continue
+      known=0
+      for u in ${unwritable[@]+"${unwritable[@]}"}; do [[ "$u" != "$d" ]] || known=1; done
+      (( known )) || foreign_dirs+=("$d")
+    done < <(find "$PREFIX/$t" -xdev -maxdepth 3 -type d -print0 2>/dev/null)
   done
   # sudo is needed to create under an unwritable prefix, or to chown anything. Say so
   # now if this user isn't an administrator, instead of a bare "sudo: a password is
@@ -901,6 +923,17 @@ say "Plan:"
 if [[ "$mode" == "fresh" ]]; then
   (( ${#missing[@]} == 0 ))    || printf '  create, owned by %s:admin (sudo if %s is not writable): %s\n' "$USER" "$PREFIX" "${missing[*]}"
   (( ${#unwritable[@]} == 0 )) || printf '  change owner to %s:admin, not recursive (sudo): %s\n' "$USER" "${unwritable[*]}"
+  if (( ${#foreign_dirs[@]} > 0 )); then
+    shown=("${foreign_dirs[@]:0:10}")
+    printf '  WARNING: %d more director%s under %s %s not writable by %s and %s NOT changed\n' \
+      "${#foreign_dirs[@]}" "$( (( ${#foreign_dirs[@]} == 1 )) && echo y || echo ies)" "$PREFIX" \
+      "$( (( ${#foreign_dirs[@]} == 1 )) && echo is || echo are)" "$USER" "$( (( ${#foreign_dirs[@]} == 1 )) && echo is || echo are)"
+    printf '  (other software may live there): %s%s\n' "${shown[*]}" \
+      "$( (( ${#foreign_dirs[@]} > 10 )) && printf ' and %d more' $(( ${#foreign_dirs[@]} - 10 )))"
+    printf '  brew installs that write there will fail ("Permission denied") until they are fixed.\n'
+    printf '  If they are Homebrew leftovers, fix them yourself: sudo chown -R "%s":admin' "$USER"
+    printf ' %q' "${shown[@]}"; printf '\n'
+  fi
   printf '  git clone %s %s\n' "$BREW_GIT_REMOTE" "$REPOSITORY"
   printf '    and check out its newest release tag %s as branch "stable" (as brew update does)\n' "$fork_tag"
   printf '  ln -s ../Homebrew/bin/brew %s\n' "$BREW"
@@ -1081,7 +1114,7 @@ if (( ${#targets[@]} > 0 )); then
       seen_api="${seen_rest%%|*}"; seen_brew="${seen_rest#*|}"
       if [[ "$(normalize_url "$seen_core")" != "$CORE_GIT_REMOTE" || "$seen_api" != "1" ]] ||
          ! is_brew_fork "$seen_brew"; then
-        warn "A new $how ${SHELL##*/} shell${zd:+ with ZDOTDIR=$zd} does not see all three settings (got '${seen:-nothing}'). Something later in your startup files may override them; check with: grep -n HOMEBREW_ ~/.z* ~/.bash* ~/.profile"
+        warn "A new $how ${SHELL##*/} shell${zd:+ with ZDOTDIR=$zd} does not see all three settings (got '${seen:-nothing}'). Something later in your startup files may override them; check with: grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null"
       else
         say "Checked: a new $how ${SHELL##*/} shell${zd:+ with ZDOTDIR=$zd} sees all three settings."
       fi

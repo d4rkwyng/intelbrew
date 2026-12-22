@@ -172,7 +172,7 @@ script), or use zsh, whose `~/.zshenv` every zsh reads.
 
 Remove the three `export` lines from your shell startup files (zsh: `~/.zshenv`; bash:
 `~/.bash_profile` and `~/.bashrc`; the installer also rewrote any older copies elsewhere,
-which `grep -n HOMEBREW_ ~/.z* ~/.bash* ~/.profile` lists), open a new terminal, and run:
+which `grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null` lists), open a new terminal, and run:
 
 ```sh
 git -C "$(brew --repository)" remote set-url origin https://github.com/Homebrew/brew
