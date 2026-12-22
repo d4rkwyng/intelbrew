@@ -229,6 +229,14 @@ elif pkgutil --pkg-info=com.apple.pkg.CLTools_Executables >/dev/null 2>&1; then
 fi
 (( clt_ok == 1 )) || die "The Command Line Tools are not installed. Run: xcode-select --install (or download them from https://developer.apple.com/download/all/), then run this again."
 git --version >/dev/null 2>&1 || die "git doesn't run, though the Command Line Tools look installed. Try: xcode-select --install"
+# Full Xcode alone passes the check above (xcode-select -p is inside Xcode.app) and pours
+# bottles fine, but brew refuses every source build without the standalone CLT
+# ("Xcode alone is not sufficient"). Warn now rather than at the first source build.
+CLT_DIR="${INTELBREW_CLT_DIR:-/Library/Developer/CommandLineTools}"   # override for tests only
+if [[ "${clt_path:-}" == *.app/* && ! -x "$CLT_DIR/usr/bin/git" ]] &&
+   ! pkgutil --pkg-info=com.apple.pkg.CLTools_Executables >/dev/null 2>&1; then
+  warn "Only full Xcode is installed, not the standalone Command Line Tools. Bottles install fine, but brew refuses to build anything from source without them. To install them: xcode-select --install"
+fi
 
 # Other package managers: warn only, never touch them.
 if [[ -x /opt/local/bin/port ]]; then
@@ -354,12 +362,24 @@ is_target() {
 
 profile_changes=()   # files whose content would change
 plan_profiles() {
-  local f mode i=0
+  local f mode i=0 id seen_ids=" " ordered=()
   profile_changes=()
-  for f in "${scan_files[@]}"; do
+  # Targets first, so that when two names share one file the name planned is a target.
+  for f in "${scan_files[@]}"; do is_target "$f" && ordered+=("$f"); done
+  for f in "${scan_files[@]}"; do is_target "$f" || ordered+=("$f"); done
+  for f in "${ordered[@]}"; do
     mode=keep
     is_target "$f" && mode=append
     [[ -e "$f" || "$mode" == "append" ]] || continue
+    # Two names for one file (~/.zprofile -> ~/.zshenv, a hard link): plan it once, or
+    # the second rewrite, written through the link, undoes the first.
+    if [[ -e "$f" ]]; then
+      id="$(/usr/bin/stat -L -f '%d:%i' "$f" 2>/dev/null || true)"
+      if [[ -n "$id" ]]; then
+        [[ "$seen_ids" != *" $id "* ]] || continue
+        seen_ids="$seen_ids$id "
+      fi
+    fi
     i=$((i + 1))
     rewrite_profile "$f" "$tmpdir/profile.$i" "$mode"
     if [[ ! -e "$f" ]] || ! cmp -s "$f" "$tmpdir/profile.$i"; then
@@ -391,7 +411,8 @@ show_profile_plan() {
     f="${profile_changes[idx]}"
     if [[ -e "$f" ]]; then
       printf '  edit %s (backup: %s.intelbrew-backup-%s):\n' "$f" "$f" "$STAMP"
-      diff -u "$f" "${profile_changes[idx + 1]}" | sed -n '3,$p' | sed 's/^/      /' || true
+      # -U0: only the changed lines, never neighbouring ones (which may hold tokens).
+      diff -U0 "$f" "${profile_changes[idx + 1]}" | sed -n '3,$p' | sed 's/^/      /' || true
     else
       printf '  create %s with:\n' "$f"
       sed 's/^/      /' "${profile_changes[idx + 1]}"
@@ -461,8 +482,8 @@ if [[ -e "$BREW" || ( -e "$REPOSITORY" && "$repo_empty" == 0 ) ]]; then
     say "--yes given: switching it to Intelbrew in place (installed packages are kept)."
   else
     cat >&4 <<'EOF'
-  [S] Switch it to Intelbrew in place (default). Installed packages are kept;
-      the next `brew upgrade` moves them to Intelbrew bottles.
+  [S] Switch it to Intelbrew in place (default). Installed packages are kept as
+      they are; new installs and upgrades use Intelbrew bottles where there is one.
   [U] Uninstall it first with Homebrew's official uninstaller, then install fresh.
       This removes every installed formula and cask.
   [Q] Quit without changing anything.
@@ -473,6 +494,12 @@ EOF
       [Uu]*)
         confirm "Uninstall the Homebrew at $PREFIX and every package it installed?" \
           || die "Not confirmed. Nothing was changed."
+        # Uninstalling cannot be undone: make sure both forks are reachable first, so a
+        # proxy or outage doesn't leave the user with no Homebrew at all.
+        GIT_TERMINAL_PROMPT=0 git ls-remote --tags "$BREW_GIT_REMOTE" >/dev/null 2>&1 \
+          || die "Could not reach $BREW_GIT_REMOTE, so the old Homebrew was NOT uninstalled. Check your network or proxy, then run this again. Nothing was changed."
+        GIT_TERMINAL_PROMPT=0 git ls-remote --heads "$CORE_GIT_REMOTE" >/dev/null 2>&1 \
+          || die "Could not reach $CORE_GIT_REMOTE, so the old Homebrew was NOT uninstalled. Check your network or proxy, then run this again. Nothing was changed."
         uninstaller="$tmpdir/uninstall.sh"   # removed by the EXIT trap on every path
         run curl -fsSL -o "$uninstaller" https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh \
           || die "Could not download Homebrew's uninstaller. Check your network, then run this again. Nothing was changed."
@@ -512,7 +539,10 @@ if [[ "$mode" == "existing" ]]; then
     # so a core origin left on an old remote must be switched explicitly here.
     current="$(git -C "$core" config --get remote.origin.url || origin_of "$core")"
     if ! is_core_origin "$core"; then
-      [[ -z "$(git -C "$core" status --porcelain)" ]] \
+      # A failing `git status` prints nothing; that must not read as "clean".
+      st="$(git -C "$core" status --porcelain 2>"$tmpdir/core-status.err")" \
+        || die "git status failed in $core ($(head -1 "$tmpdir/core-status.err" 2>/dev/null)). Fix that, then run this again. Nothing was changed."
+      [[ -z "$st" ]] \
         || die "$core has uncommitted changes. Commit, stash or discard them, then run this again. Nothing was changed."
       core_action=switch
     fi
@@ -591,7 +621,9 @@ if [[ "$mode" == "existing" ]]; then
   if [[ "$brew_action" != none ]]; then
     [[ -n "$fork_tag" ]] \
       || die "Could not read release tags from $BREW_GIT_REMOTE ($(head -1 "$tmpdir/fork-lsr.err" 2>/dev/null)). Check your network, then run this again. Nothing was changed."
-    [[ -z "$(git -C "$brew_repo" status --porcelain --untracked-files=no 2>/dev/null)" ]] \
+    st="$(git -C "$brew_repo" status --porcelain --untracked-files=no 2>"$tmpdir/brew-status.err")" \
+      || die "git status failed in $brew_repo ($(head -1 "$tmpdir/brew-status.err" 2>/dev/null)). Fix that, then run this again. Nothing was changed."
+    [[ -z "$st" ]] \
       || die "$brew_repo (Homebrew/brew) has uncommitted changes. Commit, stash or discard them, then run this again. Nothing was changed."
   elif [[ -z "$fork_tag" ]]; then
     warn "Could not read release tags from $BREW_GIT_REMOTE; leaving Homebrew/brew as it is."
@@ -645,7 +677,8 @@ ask_casks() {  # the cask question: 0 = tap. Enter means Yes; no answer (input c
   {
     printf '\n%s\n' "$rule"
     for l in "Casks are OFF: apps installed with brew install --cask" \
-             "(Chrome, VS Code, ...) won't be found."; do
+             "(Chrome, VS Code, ...) won't be found, and brew upgrade" \
+             "won't see new versions of apps you already have."; do
       printf '| %-58s |\n' "$l"
     done
     printf '%s\n' "$rule"
@@ -677,6 +710,11 @@ tap_casks() {  # Optional: a failure is reported but doesn't undo or stop anythi
 }
 cask_tapped=0
 [[ ! -d "$(cask_dir)/.git" ]] || cask_tapped=1
+# brew update refuses a shallow homebrew-cask just as it does a shallow core; stop now,
+# before anything is changed, not at the final brew update.
+if (( cask_tapped == 1 )) && [[ "$(git -C "$(cask_dir)" rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+  die "$(cask_dir) is a shallow clone, and brew update refuses to update a shallow homebrew-cask. First run: git -C \"$(cask_dir)\" fetch --unshallow (or remove it with: brew untap homebrew/cask), then run this again. Nothing was changed."
+fi
 fix_cask=0   # an already-tapped homebrew/cask without the autoDetach settings
 if (( cask_tapped == 1 )) && ! detach_off "$(cask_dir)"; then fix_cask=1; fi
 cask_action=none   # none | tap | ask | declined
@@ -1086,10 +1124,14 @@ case "$core_action" in
     # CoreTap#install clones HOMEBREW_CORE_GIT_REMOTE (never shallow).
     run "$BREW" tap homebrew/core ;;
   switch)
-    run git -C "$core" remote set-url origin "$CORE_GIT_REMOTE"
+    # Fetch and check out the fork BEFORE pointing origin at it. A retry decides from the
+    # origin URL alone whether to switch, so an origin set before a fetch that then failed
+    # (network drop, Ctrl-C) would make the retry skip the switch and keep the old formulae.
+    # `config remote.origin.url` rather than `remote set-url`: works with no origin too.
+    run git -C "$core" fetch --force "$CORE_GIT_REMOTE" "+refs/heads/*:refs/remotes/origin/*"
     run git -C "$core" config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
-    run git -C "$core" fetch --force origin
     run git -C "$core" checkout --force -B main origin/main
+    run git -C "$core" config remote.origin.url "$CORE_GIT_REMOTE"
     [[ "$(git -C "$core" rev-parse HEAD)" == "$(git -C "$core" rev-parse origin/main)" ]] \
       || die "$core is not at the fork's main after the switch. Setup FAILED." ;;
 esac
@@ -1152,12 +1194,19 @@ if (( ${#targets[@]} > 0 )); then
       seen_api="${seen_rest%%|*}"; seen_brew="${seen_rest#*|}"
       if [[ "$(normalize_url "$seen_core")" != "$CORE_GIT_REMOTE" || "$seen_api" != "1" ]] ||
          ! is_brew_fork "$seen_brew"; then
-        warn "A new $how ${SHELL##*/} shell${zd:+ with ZDOTDIR=$zd} does not see all three settings (got '${seen:-nothing}'). Something later in your startup files may override them; check with: grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null"
+        warn "A new $how ${SHELL##*/} shell${zd:+ with ZDOTDIR=$zd} does not see all three settings (got '${seen:-nothing}'). Something later in your startup files may override them; check with: grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.bashrc ~/.profile 2>/dev/null"
       else
         say "Checked: a new $how ${SHELL##*/} shell${zd:+ with ZDOTDIR=$zd} sees all three settings."
       fi
     done
   done
+fi
+
+# Another brew earlier on PATH (~/homebrew, a leftover /opt/homebrew) would keep
+# answering to plain `brew` after this succeeds.
+first_brew="$(command -v brew 2>/dev/null || true)"
+if [[ -n "$first_brew" && ! "$first_brew" -ef "$BREW" ]]; then
+  warn "Plain \`brew\` in this shell runs $first_brew, not $BREW. Intelbrew is set up in $BREW; take $(dirname "$first_brew") off your PATH (or uninstall that Homebrew) so \`brew\` uses Intelbrew."
 fi
 
 report_installed

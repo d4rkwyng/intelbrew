@@ -61,7 +61,7 @@ S
 cat >"$STUBS/xcode-select" <<'S'
 #!/bin/bash
 [[ "${STUB_CLT:-yes}" == yes ]] || exit 2
-echo /usr/bin    # any existing directory stands in for /Library/Developer/CommandLineTools
+echo "${STUB_XCODE_SELECT:-/usr/bin}"    # any existing directory stands in for /Library/Developer/CommandLineTools
 S
 cat >"$STUBS/pkgutil" <<'S'
 #!/bin/bash
@@ -541,8 +541,8 @@ run_install "${CUR_ENV[@]}"
 check "exit 0" test "$RC" -eq 0
 check "not 'already set up'" no_text "Nothing to change"
 check "plan names old origin" has "(was $UPSTREAM_URL)"
-check "origin set explicitly" logged "git -C $(core_dir) remote set-url origin $FORK_URL"
-check "fetched" logged "git -C $(core_dir) fetch --force origin"
+check "origin set explicitly" logged "git -C $(core_dir) config remote.origin.url $FORK_URL"
+check "fetched" logged "git -C $(core_dir) fetch --force $FORK_URL +refs/heads/*:refs/remotes/origin/*"
 check "reset to main" logged "git -C $(core_dir) checkout --force -B main origin/main"
 check "origin fork" remote_is "$FORK_URL"
 check "HEAD = fork main" test "$("$REAL_GIT" -C "$(core_dir)" rev-parse HEAD)" = "$FORK_MAIN"
@@ -1723,7 +1723,7 @@ check "not listed for chown" bash -c '! grep -F "change owner to" <<<"$1" | grep
 finish
 
 start "retest 3: README/installer grep commands have no zsh-glob trap"
-check "README: explicit list, 2>/dev/null" grep -qF 'grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null' "$HERE/../README.md"
+check "README: explicit list, 2>/dev/null" grep -qF 'grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.bashrc ~/.profile 2>/dev/null' "$HERE/../README.md"
 check "no ~/.z* glob in README, docs, install.sh" bash -c '! grep -nF "~/.z*" "$1"/README.md "$1"/docs/*.md "$1"/install.sh' _ "$HERE/.."
 check "no ~/.bash* glob" bash -c '! grep -nF "~/.bash*" "$1"/README.md "$1"/docs/*.md "$1"/install.sh' _ "$HERE/.."
 finish
@@ -1778,6 +1778,152 @@ check "exit 0" test "$RC" -eq 0
 check "chowned the plan's dir" bash -c "grep -E '^sudo chown .*$P/lib/pkgconfig' '$LOG' | grep -q ."
 check "never touched the warned dir" bash -c "! grep -q '^sudo.*etc/leftover' '$LOG'"
 check "no recursive chown run" bash -c "! grep -qE '^sudo chown -R' '$LOG'"
+finish
+
+# ---- Astra round 1 (2026-12-22) ----
+start "astra: [U] with the brew fork unreachable: refuses before uninstalling"
+make_existing "$FORK_URL" upstream
+before="$(snapshot)"
+interactive 'U\nyes\ny\n' STUB_GIT_FAIL="ls-remote --tags $BREW_FORK"
+check "nonzero" test "$RC" -ne 0
+check "says the fork is unreachable" has "Could not reach $BREW_FORK, so the old Homebrew was NOT uninstalled"
+check "uninstaller not downloaded" bash -c "! grep -q '^curl' '$LOG'"
+check "uninstaller not run" bash -c "! grep -q '^uninstaller' '$LOG'"
+check "old brew still there" test -e "$P/bin/brew"
+check "nothing changed" test "$before" = "$(snapshot)"
+finish
+
+start "astra: [U] with the core fork unreachable: refuses before uninstalling"
+make_existing "$FORK_URL" upstream
+before="$(snapshot)"
+interactive 'U\nyes\ny\n' STUB_GIT_FAIL="ls-remote --heads $FORK_URL"
+check "nonzero" test "$RC" -ne 0
+check "says core is unreachable" has "Could not reach $FORK_URL, so the old Homebrew was NOT uninstalled"
+check "uninstaller not run" bash -c "! grep -q '^uninstaller' '$LOG'"
+check "nothing changed" test "$before" = "$(snapshot)"
+finish
+
+start "astra: core fetch fails mid-switch, then a retry really switches core"
+make_existing "$UPSTREAM_URL"
+old_head="$("$REAL_GIT" -C "$(core_dir)" rev-parse HEAD)"
+check "fixture core is not the fork's main" test "$old_head" != "$FORK_MAIN"
+run_install STUB_GIT_FAIL="$(core_dir) fetch --force"
+check "first run fails" test "$RC" -ne 0
+check "first run left core's origin alone" remote_is "$UPSTREAM_URL"
+: >"$LOG"
+run_install
+check "retry exit 0" test "$RC" -eq 0
+check "retry switched core" logged "git -C $(core_dir) fetch --force $FORK_URL"
+check "core at the fork's main" test "$("$REAL_GIT" -C "$(core_dir)" rev-parse HEAD)" = "$FORK_MAIN"
+check "core origin is the fork" remote_is "$FORK_URL"
+finish
+
+start "astra: core clone with no origin remote is switched, not a raw git error"
+make_existing "$UPSTREAM_URL" upstream
+"$REAL_GIT" -C "$(core_dir)" remote remove origin
+run_install
+check "exit 0" test "$RC" -eq 0
+check "core origin is the fork" remote_is "$FORK_URL"
+check "core at the fork's main" test "$("$REAL_GIT" -C "$(core_dir)" rev-parse HEAD)" = "$FORK_MAIN"
+finish
+
+start "astra: shallow homebrew-cask is refused before anything changes"
+make_existing "$UPSTREAM_URL" upstream
+"$REAL_GIT" clone -q --depth=1 "file://$ROOT/upstream.git" "$(cask_tap_dir)"
+before="$(snapshot)"
+run_install
+check "nonzero" test "$RC" -ne 0
+check "says cask is shallow" has "homebrew-cask is a shallow clone"
+check "gives the unshallow command" has "fetch --unshallow"
+check "nothing changed" test "$before" = "$(snapshot)"
+check "brew origin untouched" test "$(brew_origin)" = "$BREW_UP_URL"
+finish
+
+start "astra: ~/.zprofile symlinked to ~/.zshenv: all three settings survive"
+make_existing "$UPSTREAM_URL" upstream
+printf 'export HOMEBREW_NO_INSTALL_FROM_API=0\n' >"$H/.zshenv"
+ln -s .zshenv "$H/.zprofile"
+run_install
+check "exit 0" test "$RC" -eq 0
+check "still a symlink" test -L "$H/.zprofile"
+check "API line rewritten" grep -qxF "$LINE_API" "$H/.zshenv"
+check "core remote line present" grep -qxF "$LINE_REMOTE" "$H/.zshenv"
+check "brew remote line present" grep -qxF "$LINE_BREW" "$H/.zshenv"
+check "each setting once" test "$(grep -c HOMEBREW_ "$H/.zshenv")" -eq 3
+finish
+
+start "astra: Xcode without the standalone CLT: warns that source builds need them"
+mkdir -p "$T/Xcode.app/Contents/Developer"
+run_install STUB_XCODE_SELECT="$T/Xcode.app/Contents/Developer" STUB_PKGUTIL=no INTELBREW_CLT_DIR="$T/no-clt"
+check "exit 0" test "$RC" -eq 0
+check "warns" has "Only full Xcode is installed, not the standalone Command Line Tools"
+finish
+
+start "astra: CLT installed: no Xcode-only warning"
+run_install INTELBREW_CLT_DIR="$T/no-clt"
+check "exit 0" test "$RC" -eq 0
+check "no warning" not_has "Only full Xcode"
+check "no other-brew warning" not_has "Plain \`brew\` in this shell runs"
+finish
+
+start "astra: Xcode selected but the CLT receipt present: no warning"
+mkdir -p "$T/Xcode.app/Contents/Developer"
+run_install STUB_XCODE_SELECT="$T/Xcode.app/Contents/Developer" STUB_PKGUTIL=yes INTELBREW_CLT_DIR="$T/no-clt"
+check "exit 0" test "$RC" -eq 0
+check "no warning" not_has "Only full Xcode"
+finish
+
+start "astra: Xcode selected, CLT directory present without a receipt: no warning"
+mkdir -p "$T/Xcode.app/Contents/Developer" "$T/clt/usr/bin"; printf '#!/bin/sh\n' >"$T/clt/usr/bin/git"; chmod +x "$T/clt/usr/bin/git"
+run_install STUB_XCODE_SELECT="$T/Xcode.app/Contents/Developer" STUB_PKGUTIL=no INTELBREW_CLT_DIR="$T/clt"
+check "exit 0" test "$RC" -eq 0
+check "no warning" not_has "Only full Xcode"
+finish
+
+start "astra: the installed brew itself first on PATH (other spelling): no warning"
+make_existing "$UPSTREAM_URL" upstream
+run_install PATH="$P/bin/:$STUBS:/usr/bin:/bin:/usr/sbin:/sbin"
+check "exit 0" test "$RC" -eq 0
+check "no other-brew warning" not_has "Plain \`brew\` in this shell runs"
+finish
+
+start "astra: another brew earlier on PATH: warned at the end"
+make_existing "$UPSTREAM_URL" upstream
+mkdir -p "$T/otherbrew"; printf '#!/bin/bash\nexit 0\n' >"$T/otherbrew/brew"; chmod +x "$T/otherbrew/brew"
+run_install PATH="$T/otherbrew:$STUBS:/usr/bin:/bin:/usr/sbin:/sbin"
+check "exit 0" test "$RC" -eq 0
+check "warns which brew runs" has "Plain \`brew\` in this shell runs $T/otherbrew/brew, not $P/bin/brew"
+finish
+
+start "astra: git status failing in core is not read as clean"
+make_existing "$UPSTREAM_URL" upstream
+"$REAL_GIT" -C "$(core_dir)" config status.showUntrackedFiles never   # invalid: git status exits 128
+echo "local edit" >>"$(core_dir)/README.md"
+before="$(snapshot)"
+run_install
+check "nonzero" test "$RC" -ne 0
+check "says git status failed" has "git status failed in $(core_dir)"
+check "local edit kept" grep -q "local edit" "$(core_dir)/README.md"
+check "nothing changed" test "$before" = "$(snapshot)"
+finish
+
+start "astra: git status failing in Homebrew/brew is not read as clean"
+make_existing "$UPSTREAM_URL" upstream
+"$REAL_GIT" -C "$P/Homebrew" config status.showUntrackedFiles never
+before="$(snapshot)"
+run_install
+check "nonzero" test "$RC" -ne 0
+check "says git status failed" has "git status failed in $P/Homebrew"
+check "nothing changed" test "$before" = "$(snapshot)"
+finish
+
+start "astra: the plan's profile diff shows no neighbouring lines"
+make_existing "$UPSTREAM_URL" upstream
+printf 'export PRIVATE_TOKEN=do-not-print-me\nexport HOMEBREW_NO_INSTALL_FROM_API=0\nexport OTHER=also-private\n' >"$H/.zshenv"
+interactive 'S\nn\nno\n'   # switch, casks: n, Proceed: no
+check "plan shows the rewritten line" has "+export HOMEBREW_NO_INSTALL_FROM_API=1"
+check "token line not printed" no_text "do-not-print-me"
+check "other neighbour not printed" no_text "also-private"
 finish
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
