@@ -1,0 +1,103 @@
+name: usertest-r3
+on:
+  workflow_dispatch:
+  push:
+    branches: [tmp/usertest-r3]
+jobs:
+  r3:
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        s: [services, bundle, doctor, goback, coverage]
+    steps:
+      - uses: actions/checkout@v4
+      - name: run
+        env:
+          S: ${{ matrix.s }}
+        run: |
+          set +e
+          R="$RUNNER_TEMP/results"; mkdir -p "$R"; exec > >(tee "$R/out.txt") 2>&1
+          ZL() { env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TERM=xterm SHELL=/bin/zsh /bin/zsh -l -c "$1"; }
+          # Fresh Intelbrew install, as a new user would do it.
+          NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)" -- --force >/dev/null 2>&1
+          NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" > "$R/stock-install.log" 2>&1
+          cat install.sh | env SHELL=/bin/zsh bash -s -- --yes > "$R/install.log" 2>&1; echo "intelbrew install rc=$?"
+          ZL 'brew --version | head -1; git -C $(brew --repository) describe --tags'
+          case "$S" in
+          services)
+            ZL 'brew install postgresql@17 redis' 2>&1 | grep -E "Pouring|build|Error|Warning|==> Caveats" | head -20
+            ZL 'brew services start postgresql@17; brew services start redis; sleep 15; brew services list'
+            ZL 'P=$(brew --prefix postgresql@17); $P/bin/pg_isready -h localhost; $P/bin/psql -h localhost -d postgres -c "select version()" 2>&1 | head -3'
+            ZL 'redis-cli ping'
+            ZL 'brew services stop --all; brew services list'
+            ;;
+          bundle)
+            printf '%s\n' 'tap "homebrew/bundle"' 'brew "git"' 'brew "jq"' 'brew "ripgrep"' 'brew "gh"' 'brew "python@3.13"' 'brew "go"' 'brew "maven"' 'brew "node"' 'cask "iterm2"' 'cask "rectangle"' 'cask "ollama-app"' 'cask "chatgpt"' 'cask "claude"' > "$R/Brewfile"
+            cat "$R/Brewfile"
+            ZL "cd $R && time brew bundle install --file=$R/Brewfile" 2>&1 | grep -vE "^(  |\s*$)" | tail -40
+            ZL "brew bundle check --file=$R/Brewfile --verbose" 2>&1 | tail -10
+            ZL 'brew bundle dump --file=- | head -30'
+            ;;
+          doctor)
+            ZL 'brew doctor' 2>&1 | head -60
+            echo "== config"; ZL 'brew config'
+            echo "== outdated/missing/cleanup"; ZL 'brew outdated; brew missing; brew cleanup -n | tail -5'
+            echo "== tap third-party"; ZL 'brew tap hashicorp/tap && brew install hashicorp/tap/terraform' 2>&1 | grep -E "Pouring|Installing|Error|Warning|from source|terraform" | head -10; ZL 'terraform version | head -1'
+            echo "== NO_AUTO_UPDATE + install"; ZL 'HOMEBREW_NO_AUTO_UPDATE=1 brew install tree && tree --version'
+            echo "== shellenv in bash"; env -i HOME="$HOME" PATH=/usr/bin:/bin bash -l -c 'command -v brew; echo $HOMEBREW_CORE_GIT_REMOTE'
+            ;;
+          goback)
+            ZL 'brew install wget jq' 2>&1 | tail -2
+            echo "== README go-back steps"
+            echo "-- startup files with HOMEBREW_ before:"; grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null
+            for f in ~/.zshenv ~/.bash_profile ~/.bashrc; do [ -f "$f" ] && grep -v '^export HOMEBREW_' "$f" > "$f.new" && mv "$f.new" "$f"; done
+            echo "-- after removing export lines:"; grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null
+            ZL 'set -x; git -C "$(brew --repository)" remote set-url origin https://github.com/Homebrew/brew; git -C "$(brew --repository)" remote set-head origin --auto; git -C "$(brew --repository)" branch -D intelbrew 2>/dev/null; brew update' 2>&1 | tail -30
+            echo "== after go-back"
+            ZL 'brew --version | head -1; B=$(brew --repository); git -C $B remote -v; git -C $B describe --tags; brew tap-info homebrew/core | head -3; env | grep HOMEBREW_'
+            ZL 'brew update' 2>&1 | tail -4
+            ZL 'brew upgrade wget jq; brew reinstall jq' 2>&1 | grep -E "Pouring|Error|Warning|Fetching" | head -8
+            ZL 'wget --version | head -1; jq --version'
+            echo "== official uninstall"
+            NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)" -- --force 2>&1 | tail -15
+            echo "== leftovers"; ls -la /usr/local 2>&1; grep -n -i -E "brew|intelbrew" ~/.zprofile ~/.zshrc ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null
+            ;;
+          coverage)
+            curl -fsSL https://formulae.brew.sh/api/analytics/install-on-request/30d.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join(i["formula"] for i in d["items"][:400]))' > "$R/top400.txt"
+            wc -l < "$R/top400.txt"
+            ZL "brew info --json=v2 \$(cat $R/top400.txt | tr '\n' ' ') > $R/info.json 2> $R/info.err"; tail -5 "$R/info.err"
+            python3 - "$R" <<'PY'
+          import json, sys, os
+          R = sys.argv[1]
+          d = json.load(open(f"{R}/info.json"))
+          top = [l.strip() for l in open(f"{R}/top400.txt") if l.strip()]
+          got = {f["name"]: f for f in d.get("formulae", [])}
+          for a in d.get("formulae", []):
+              for al in a.get("aliases", []) + a.get("oldnames", []):
+                  got.setdefault(al, a)
+          missing, nobottle, armonly, ok = [], [], [], 0
+          for i, n in enumerate(top, 1):
+              f = got.get(n) or got.get(n.split("/")[-1])
+              if not f: missing.append((i, n)); continue
+              reqs = [r.get("name") for r in f.get("requirements", [])]
+              files = (f.get("bottle", {}).get("stable") or {}).get("files", {})
+              tags = sorted(files)
+              if any("arm" in str(r) for r in f.get("requirements", [])) and not any(t in ("sequoia", "sonoma", "all") for t in tags):
+                  armonly.append((i, n, tags)); continue
+              if not any(t in ("sequoia", "sonoma", "ventura", "all") for t in tags):
+                  nobottle.append((i, n, tags, f.get("versions", {}).get("stable"))); continue
+              ok += 1
+          print(f"top {len(top)}: ok {ok}, no intel bottle {len(nobottle)}, arm-only {len(armonly)}, not in core {len(missing)}")
+          print("== no intel bottle (rank name tags version)"); [print(*x) for x in nobottle]
+          print("== arm-only"); [print(*x) for x in armonly]
+          print("== not found"); [print(*x) for x in missing]
+          PY
+            ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r3-${{ matrix.s }}
+          path: ${{ runner.temp }}/results
