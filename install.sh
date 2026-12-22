@@ -670,12 +670,15 @@ tap_casks() {  # Optional: a failure is reported but doesn't undo or stop anythi
   say "One-time download: homebrew/cask is $CASK_SIZE."
   if run "$BREW" tap homebrew/cask && [[ -d "$(cask_dir)/.git" ]]; then
     say "Casks enabled: homebrew/cask is tapped at $(cask_dir)."
+    set_detach_off "$(cask_dir)"   # right after the tap: a later brew update fetches here too
   else
     warn "brew tap homebrew/cask failed (see above). Everything else continues; to retry later, run: brew tap homebrew/cask"
   fi
 }
 cask_tapped=0
 [[ ! -d "$(cask_dir)/.git" ]] || cask_tapped=1
+fix_cask=0   # an already-tapped homebrew/cask without the autoDetach settings
+if (( cask_tapped == 1 )) && ! detach_off "$(cask_dir)"; then fix_cask=1; fi
 cask_action=none   # none | tap | ask | declined
 if (( cask_tapped == 0 )); then
   case "$WANT_CASKS" in
@@ -864,7 +867,7 @@ env_is_current() {  # does the shell that started the installer already have all
 
 say "macOS $macos, $arch. Homebrew: $mode install at $PREFIX."
 if [[ "$core_action" == "none" && ${#profile_changes[@]} -eq 0 && "$brew_action" == none && "$cask_action" != tap &&
-     "$fix_brew" == 0 && "$fix_core" == 0 ]]; then
+     "$fix_brew" == 0 && "$fix_core" == 0 && "$fix_cask" == 0 ]]; then
   if (( ${#targets[@]} > 0 )); then
     if (( ${#targets[@]} == 1 )); then
       target_text="${targets[0]} has"
@@ -932,6 +935,7 @@ esac
 detach_note='git config maintenance.autoDetach false and gc.autoDetach false (git'"'"'s auto maintenance then runs in the foreground, so it cannot hold the lock of the next brew update)'
 (( fix_brew == 0 )) || printf '  in %s: %s\n' "$brew_repo" "$detach_note"
 (( fix_core == 0 )) || printf '  in %s: %s\n' "${core:-the homebrew/core tap}" "$detach_note"
+{ (( fix_cask == 1 )) || [[ "$cask_action" == tap ]]; } && printf '  in %s: %s\n' "$(cask_dir)" "$detach_note"
 case "$cask_action" in
   tap)      printf '  brew tap homebrew/cask: full clone of Homebrew/homebrew-cask (%s), for brew install --cask\n' "$CASK_SIZE" ;;
   declined) printf '  casks: not enabled (brew install --cask needs them; run this again with --casks to add them)\n' ;;
@@ -1032,6 +1036,7 @@ verify_core() {
 verify_core
 
 [[ "$cask_action" != tap ]] || tap_casks
+(( fix_cask == 0 )) || set_detach_off "$(cask_dir)"
 
 apply_profiles
 

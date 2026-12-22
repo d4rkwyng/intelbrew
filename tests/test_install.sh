@@ -1645,5 +1645,27 @@ check "exit 0" test "$RC" -eq 0
 check "tapped core" test "$("$REAL_GIT" -C "$(core_dir)" config --local --get maintenance.autoDetach)" = false
 finish
 
+start "detach: homebrew/cask tapped by the installer gets it right after the tap"
+run_install INTELBREW_CASKS=1
+check "exit 0" test "$RC" -eq 0
+cask="$(dirname "$(core_dir)")/homebrew-cask"
+check "cask maintenance.autoDetach" test "$("$REAL_GIT" -C "$cask" config --local --get maintenance.autoDetach)" = false
+check "cask gc.autoDetach" test "$("$REAL_GIT" -C "$cask" config --local --get gc.autoDetach)" = false
+check "plan line for cask" has "in $cask: git config maintenance.autoDetach false"
+finish
+
+start "detach: already-tapped homebrew/cask without it: small change, then idempotent"
+make_existing "$FORK_URL"
+cask="$(dirname "$(core_dir)")/homebrew-cask"
+"$REAL_GIT" init -q "$cask"
+run_install INTELBREW_CASKS=0
+check "exit 0" test "$RC" -eq 0
+check "not 'Nothing to change'" no_text "Nothing to change"
+check "plan line for cask" has "in $cask: git config maintenance.autoDetach false"
+check "cask set" test "$("$REAL_GIT" -C "$cask" config --local --get gc.autoDetach)" = false
+run_install INTELBREW_CASKS=0
+check "re-run: nothing to change" has "Nothing to change"
+finish
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 (( fail == 0 )) || { printf 'failed: %s\n' "${failed_names[*]}"; exit 1; }

@@ -65,7 +65,7 @@ tag is more than one release behind upstream's.
 
 ## Git maintenance setting
 
-In both the Homebrew/brew clone and the homebrew/core tap it sets `maintenance.autoDetach`
+In the Homebrew/brew clone, the homebrew/core tap and (when tapped) homebrew/cask it sets `maintenance.autoDetach`
 and `gc.autoDetach` to `false` in the repo's own git config (shown in the plan). After a
 fetch, git starts auto maintenance in a detached background process that inherits
 `brew update`'s lock, so the next `brew update` fails with "Another `brew update` process
