@@ -44,9 +44,11 @@
 #     "stable" (`git checkout --force -B stable refs/tags/X`, ~331). This installer
 #     does the same, and deletes local N.N.N tags newer than the fork's newest
 #     (upstream's unpatched copies), which brew would otherwise pick.
-#     Exception (~595-602): with HOMEBREW_DEVELOPER, or once a developer command has
-#     run (git config homebrew.devcmdrun), `brew update` follows the fork's default
-#     branch instead of tags.
+#     Exception (~595-602): in developer mode (HOMEBREW_DEVELOPER; older brew fork
+#     releases also after any developer command, git config homebrew.devcmdrun),
+#     `brew update` follows the fork's default branch (`intelbrew`) instead of tags.
+#     That is why the installer runs `git remote set-head origin --auto`: a stock clone's
+#     origin/HEAD points at origin/main, the fork's stale mirror branch.
 #   - formula.rb (Formula#outdated_kegs): a keg is only outdated when the formula's
 #     pkg_version is greater, so brew never "upgrades" a newer keg down to the fork's.
 #   - extend/os/mac/utils/bottles.rb (find_matching_tag): brew pours the bottle for
@@ -177,14 +179,6 @@ EOF
 # ---- 1. system checks (nothing is changed) ------------------------------------
 [[ "$(uname -s)" == "Darwin" ]] || die "Intelbrew is for macOS only."
 [[ "$(id -u)" -ne 0 ]] || die "Don't run this as root or with sudo. It asks for sudo itself if it needs it."
-if [[ "$ASSUME_YES" != "1" ]]; then
-  # No terminal at all (CI, ssh without -t, launchd): opening /dev/tty fails. Stop
-  # here rather than hang, or read answers from a pipe.
-  { : <"$TTY_IN"; } 2>/dev/null \
-    || die "No terminal to ask for confirmation ($TTY_IN can't be opened: CI, or ssh without -t?). Run it from Terminal, or pass --yes (piped: curl -fsSL https://intelbrew.sh | bash -s -- --yes). Nothing was changed."
-  exec 3<"$TTY_IN" 4>"$TTY_OUT"
-fi
-
 arch="$(uname -m)"
 translated="$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
 arm64_hw="$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
@@ -192,6 +186,16 @@ if [[ "$arch" == "arm64" || "$translated" == "1" || "$arm64_hw" == "1" ]]; then
   die "This is an Apple Silicon Mac (including under Rosetta). Intelbrew is for Intel Macs only; use the official installer from https://brew.sh."
 fi
 [[ "$arch" == "x86_64" ]] || die "Unsupported architecture: $arch"
+
+# After the architecture checks, so that an Apple Silicon Mac without a terminal is told
+# what it is, not to pass --yes.
+if [[ "$ASSUME_YES" != "1" ]]; then
+  # No terminal at all (CI, ssh without -t, launchd): opening /dev/tty fails. Stop
+  # here rather than hang, or read answers from a pipe.
+  { : <"$TTY_IN"; } 2>/dev/null \
+    || die "No terminal to ask for confirmation ($TTY_IN can't be opened: CI, or ssh without -t?). Run it from Terminal, or pass --yes (piped: curl -fsSL https://intelbrew.sh | bash -s -- --yes). Nothing was changed."
+  exec 3<"$TTY_IN" 4>"$TTY_OUT"
+fi
 
 # Minimum version only. Sequoia, Tahoe and later (including OpenCore Legacy Patcher
 # installs) are fine: brew uses Sonoma bottles on newer macOS. No model allow-list.
@@ -429,6 +433,17 @@ if [[ -e "$BREW" || ( -e "$REPOSITORY" && "$repo_empty" == 0 ) ]]; then
   [[ -x "$BREW" && -d "$REPOSITORY/.git" ]] \
     || die "Found a partial Homebrew ($BREW or $REPOSITORY missing or not a git checkout). Fix or remove it yourself, then run this again."
   mode=existing
+  # Homebrew belonging to another user: git refuses its repositories ("dubious
+  # ownership"), every probe below would fail silently and the plan would state wrong
+  # facts. Stop before any of that.
+  repo_owner="$(stat -f %Su "$REPOSITORY" 2>/dev/null || true)"
+  me="$(id -un)"
+  if [[ -n "$repo_owner" && "$repo_owner" != "$me" ]]; then
+    if [[ "$repo_owner" == root ]]; then
+      die "The Homebrew at $PREFIX is owned by root, which Homebrew doesn't support. To take it over as $me, run: sudo chown -R \"$me:admin\" \"$REPOSITORY\" (this installer never does that itself), then run this installer again. Nothing was changed."
+    fi
+    die "The Homebrew at $PREFIX belongs to user $repo_owner, and you are $me. Run the installer as $repo_owner, or, as an administrator, see https://github.com/d4rkwyng/intelbrew/blob/main/docs/installer.md#several-users-on-one-mac. Nothing was changed."
+  fi
   # Tell the user what is already there, and let them switch it in place,
   # uninstall it first, or stop. Uninstalling is never done unattended.
   existing_version="$("$BREW" --version 2>/dev/null | head -1 || true)"
@@ -589,6 +604,28 @@ fi
 
 plan_profiles
 
+# git runs auto maintenance (`git maintenance run --auto --detach`) after a fetch, and the
+# detached process inherits brew update's lock file descriptor, so the NEXT `brew update`
+# fails with "Another brew update process is already running". Setting autoDetach to false
+# in the repo runs it in the foreground instead. (maintenance.autoDetach falls back to
+# gc.autoDetach; old git ignores unknown keys.) bin/brew filters the environment, so
+# GIT_CONFIG_* can't do this; repo config does.
+detach_off() {  # detach_off <repo>: are both keys already false in the repo's own config?
+  [[ "$(git -C "$1" config --local --get maintenance.autoDetach 2>/dev/null || true)" == false &&
+     "$(git -C "$1" config --local --get gc.autoDetach 2>/dev/null || true)" == false ]]
+}
+set_detach_off() {
+  run git -C "$1" config maintenance.autoDetach false
+  run git -C "$1" config gc.autoDetach false
+}
+fix_brew=0; fix_core=0
+if [[ "$mode" == "fresh" ]]; then fix_brew=1
+elif [[ -d "$brew_repo/.git" ]] && ! detach_off "$brew_repo"; then fix_brew=1
+fi
+if [[ "$core_action" != none ]]; then fix_core=1
+elif [[ -d "$core/.git" ]] && ! detach_off "$core"; then fix_core=1
+fi
+
 # ---- 3c. optional: homebrew/cask ---------------------------------------------------
 # In git mode `brew install --cask X` finds nothing until homebrew/cask is tapped (a full
 # clone of upstream Homebrew/homebrew-cask). Optional: whenever it isn't tapped, asked
@@ -633,12 +670,15 @@ tap_casks() {  # Optional: a failure is reported but doesn't undo or stop anythi
   say "One-time download: homebrew/cask is $CASK_SIZE."
   if run "$BREW" tap homebrew/cask && [[ -d "$(cask_dir)/.git" ]]; then
     say "Casks enabled: homebrew/cask is tapped at $(cask_dir)."
+    set_detach_off "$(cask_dir)"   # right after the tap: a later brew update fetches here too
   else
     warn "brew tap homebrew/cask failed (see above). Everything else continues; to retry later, run: brew tap homebrew/cask"
   fi
 }
 cask_tapped=0
 [[ ! -d "$(cask_dir)/.git" ]] || cask_tapped=1
+fix_cask=0   # an already-tapped homebrew/cask without the autoDetach settings
+if (( cask_tapped == 1 )) && ! detach_off "$(cask_dir)"; then fix_cask=1; fi
 cask_action=none   # none | tap | ask | declined
 if (( cask_tapped == 0 )); then
   case "$WANT_CASKS" in
@@ -651,6 +691,14 @@ fi
 # ---- 4. plan ---------------------------------------------------------------------
 dirs=(Homebrew bin etc include lib sbin share opt var Cellar Caskroom Frameworks
       share/zsh share/zsh/site-functions var/homebrew var/homebrew/linked)
+# Existing subdirectories brew needs to write to (Keg.must_be_writable_directories in
+# Homebrew/brew, keg.rb), e.g. left behind by someone else's uninstall. They are not
+# created here, only chowned when they exist and aren't writable.
+extra_dirs=(etc/bash_completion.d lib/cps lib/pkgconfig share/aclocal share/doc share/info
+            share/locale share/man share/man/man1 share/man/man2 share/man/man3
+            share/man/man4 share/man/man5 share/man/man6 share/man/man7 share/man/man8
+            share/cps share/fish share/fish/vendor_completions.d
+            share/fish/vendor_functions.d share/pwsh share/pwsh/completions var/log libexec)
 missing=()
 unwritable=()
 if [[ "$mode" == "fresh" ]]; then
@@ -659,6 +707,35 @@ if [[ "$mode" == "fresh" ]]; then
     elif [[ ! -w "$PREFIX/$d" ]]; then unwritable+=("$PREFIX/$d")
     fi
   done
+  real_prefix="$(cd -P "$PREFIX" 2>/dev/null && pwd -P || printf '%s' "$PREFIX")"
+  # lib/python*/site-packages: brew's doctor checks them too.
+  for d in "${extra_dirs[@]}" "$PREFIX"/lib/python*/site-packages; do
+    d="${d#"$PREFIX"/}"
+    [[ -d "$PREFIX/$d" && ! -L "$PREFIX/$d" && ! -w "$PREFIX/$d" ]] || continue
+    # An ancestor symlink (share/man -> elsewhere) must not lead the chown outside the
+    # prefix: only paths whose physical location is still under the physical prefix.
+    real_d="$(cd -P "$PREFIX/$d" 2>/dev/null && pwd -P)" || continue
+    [[ "$real_d" == "$real_prefix"/* ]] || continue
+    unwritable+=("$PREFIX/$d")
+  done
+  # sudo is needed to create under an unwritable prefix, or to chown anything. Say so
+  # now if this user isn't an administrator, instead of a bare "sudo: a password is
+  # required" after the plan was accepted.
+  if { (( ${#missing[@]} > 0 )) && [[ ! -w "$PREFIX" ]]; } || (( ${#unwritable[@]} > 0 )); then
+    # dsmemberutil asks the directory service; `id -Gn` can truncate long group lists, so
+    # it is only the fallback.
+    not_admin=0
+    if command -v dsmemberutil >/dev/null 2>&1 &&
+       admin_answer="$(dsmemberutil checkmembership -U "$(id -un)" -G admin 2>/dev/null)" &&
+       [[ -n "$admin_answer" ]]; then
+      [[ "$admin_answer" == *"is a member of the group"* ]] || not_admin=1
+    elif groups_of_me="$(id -Gn 2>/dev/null)" && [[ " $groups_of_me " != *" admin "* ]]; then
+      not_admin=1
+    fi
+    if (( not_admin )); then
+      die "This needs sudo (to create or take ownership of directories under $PREFIX), and $(id -un) is not an administrator of this Mac. Run the installer as an administrator account instead, or ask one to run it. Nothing was changed."
+    fi
+  fi
 fi
 
 # Installed formulae the fork can't serve as-is. Needs homebrew/core on the fork,
@@ -789,9 +866,15 @@ env_is_current() {  # does the shell that started the installer already have all
 }
 
 say "macOS $macos, $arch. Homebrew: $mode install at $PREFIX."
-if [[ "$core_action" == "none" && ${#profile_changes[@]} -eq 0 && "$brew_action" == none && "$cask_action" != tap ]]; then
+if [[ "$core_action" == "none" && ${#profile_changes[@]} -eq 0 && "$brew_action" == none && "$cask_action" != tap &&
+     "$fix_brew" == 0 && "$fix_core" == 0 && "$fix_cask" == 0 ]]; then
   if (( ${#targets[@]} > 0 )); then
-    say "Already set up: Homebrew/brew comes from $BREW_GIT_REMOTE${fork_tag:+ ($fork_tag)}, homebrew/core from $CORE_GIT_REMOTE, and ${targets[*]} has all three settings. Nothing to change."
+    if (( ${#targets[@]} == 1 )); then
+      target_text="${targets[0]} has"
+    else
+      target_text="$(printf '%s and ' "${targets[@]}")"; target_text="${target_text% and } have"
+    fi
+    say "Already set up: Homebrew/brew comes from $BREW_GIT_REMOTE${fork_tag:+ ($fork_tag)}, homebrew/core from $CORE_GIT_REMOTE, and $target_text all three settings. Nothing to change."
   else
     say "Homebrew/brew already comes from $BREW_GIT_REMOTE and homebrew/core from $CORE_GIT_REMOTE. Nothing to change."
     warn "Unrecognised login shell (${SHELL:-unset}). Make sure its startup file has:"
@@ -839,7 +922,8 @@ case "$brew_action" in
       printf '    brew update would otherwise pick): %s\n' "${stale_tags[*]}"
     fi
     printf '    fetch its tags and check out release tag %s as branch "stable" (as brew update\n' "$fork_tag"
-    printf '    does; tracked files are clean, checked above)\n' ;;
+    printf '    does; tracked files are clean, checked above)\n'
+    printf '    git remote set-head origin --auto (origin/HEAD follows the fork'"'"'s default branch)\n' ;;
 esac
 case "$core_action" in
   tap)    printf '  brew tap homebrew/core: full clone of %s (about 1.3 GB)\n' "$CORE_GIT_REMOTE" ;;
@@ -848,6 +932,10 @@ case "$core_action" in
           printf '    fetch it and check out its main: local branch "main" is reset to origin/main;\n'
           printf '    any local commits on it are discarded (the tree is clean, checked above)\n' ;;
 esac
+detach_note='git config maintenance.autoDetach false and gc.autoDetach false (git'"'"'s auto maintenance then runs in the foreground, so it cannot hold the lock of the next brew update)'
+(( fix_brew == 0 )) || printf '  in %s: %s\n' "$brew_repo" "$detach_note"
+(( fix_core == 0 )) || printf '  in %s: %s\n' "${core:-the homebrew/core tap}" "$detach_note"
+{ (( fix_cask == 1 )) || [[ "$cask_action" == tap ]]; } && printf '  in %s: %s\n' "$(cask_dir)" "$detach_note"
 case "$cask_action" in
   tap)      printf '  brew tap homebrew/cask: full clone of Homebrew/homebrew-cask (%s), for brew install --cask\n' "$CASK_SIZE" ;;
   declined) printf '  casks: not enabled (brew install --cask needs them; run this again with --casks to add them)\n' ;;
@@ -903,12 +991,22 @@ case "$brew_action" in
     fi
     # --force: the fork's tag X replaces a local upstream tag X (same as brew update).
     run git -C "$brew_repo" fetch --force --tags origin
+    # A stock clone keeps origin/HEAD -> origin/main, but the fork's `main` is a stale
+    # mirror: its default branch is `intelbrew`. Without this, developer-mode
+    # `brew update` follows the stale one. Offline or refused: not worth failing for.
+    # Not `run ... || warn`: under bash 3.2 set -e can stay active inside a function
+    # called on the left of ||, aborting at the failure instead of warning.
+    printf '+ git -C %s remote set-head origin --auto\n' "$brew_repo"
+    if ! git -C "$brew_repo" remote set-head origin --auto; then
+      warn "Could not update origin/HEAD (git remote set-head origin --auto failed). Homebrew/brew is set up; to fix it later, run: git -C \"$brew_repo\" remote set-head origin --auto"
+    fi
     for t in ${stale_tags[@]+"${stale_tags[@]}"}; do
       run git -C "$brew_repo" tag -d "$t"
     done
     run git -C "$brew_repo" checkout --force -B stable "refs/tags/$fork_tag"
     verify_brew ;;
 esac
+(( fix_brew == 0 )) || set_detach_off "$brew_repo"
 [[ "$mode" == "existing" ]] || core="$("$BREW" --repository homebrew/core)"
 
 case "$core_action" in
@@ -925,6 +1023,8 @@ case "$core_action" in
       || die "$core is not at the fork's main after the switch. Setup FAILED." ;;
 esac
 
+(( fix_core == 0 )) || set_detach_off "$core"
+
 verify_core() {
   local url
   [[ -d "$core/.git" ]] || die "homebrew/core is not tapped at $core after setup."
@@ -936,6 +1036,7 @@ verify_core() {
 verify_core
 
 [[ "$cask_action" != tap ]] || tap_casks
+(( fix_cask == 0 )) || set_detach_off "$(cask_dir)"
 
 apply_profiles
 
@@ -946,9 +1047,9 @@ if (( need_update )); then
     is_brew_fork "$(git -C "$brew_repo" config --get remote.origin.url 2>/dev/null || true)" \
       || die "Homebrew/brew's origin is '$(origin_of "$brew_repo")' after brew update, not $BREW_GIT_REMOTE. Setup FAILED."
     if [[ "$(git -C "$brew_repo" rev-parse -q --verify 'HEAD^{commit}')" != "$(git -C "$brew_repo" rev-parse -q --verify "refs/tags/$fork_tag^{commit}" 2>/dev/null || true)" ]]; then
-      # cmd/update.sh ~595-602: developers (HOMEBREW_DEVELOPER, or after any developer
-      # command) follow the fork's default branch, not its release tags.
-      warn "After brew update, Homebrew/brew is at $(git -C "$brew_repo" describe --tags --always 2>/dev/null), not the fork's release tag $fork_tag. If you have HOMEBREW_DEVELOPER set or have run a developer command, brew update follows the fork's default branch instead of release tags."
+      # cmd/update.sh ~595-602: developer mode follows the fork's default branch, not its
+      # release tags. (Older brew fork releases also did so after any developer command.)
+      warn "After brew update, Homebrew/brew is at $(git -C "$brew_repo" describe --tags --always 2>/dev/null), not the fork's release tag $fork_tag. In developer mode (HOMEBREW_DEVELOPER) brew update follows the fork's default branch \`intelbrew\` instead of release tags; unset HOMEBREW_DEVELOPER to follow releases again. With fork releases 7.0.22 and earlier any developer command (brew test, brew linkage...) does it too: run  git -C \"\$(brew --repository)\" config --unset homebrew.devcmdrun"
     fi
   fi
 fi

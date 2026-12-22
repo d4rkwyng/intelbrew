@@ -54,11 +54,23 @@ With `--yes` (or `INTELBREW_YES=1`) it always switches in place.
 - pointing its `origin` at `d4rkwyng/brew`;
 - fetching its tags and checking out its newest release tag as branch `stable`, the way
   `brew update` does;
+- running `git remote set-head origin --auto`, so `origin/HEAD` follows the fork's default
+  branch (`intelbrew`) instead of the stale `main` a stock clone points at; if that fails
+  (offline) it warns and carries on;
 - deleting local release tags newer than the fork's (upstream's unpatched copies, which
   `brew update` would otherwise pick).
 
 It refuses if tracked files there have uncommitted changes. It warns if the fork's newest
 tag is more than one release behind upstream's.
+
+## Git maintenance setting
+
+In the Homebrew/brew clone, the homebrew/core tap and (when tapped) homebrew/cask it sets `maintenance.autoDetach`
+and `gc.autoDetach` to `false` in the repo's own git config (shown in the plan). After a
+fetch, git starts auto maintenance in a detached background process that inherits
+`brew update`'s lock, so the next `brew update` fails with "Another `brew update` process
+is already running". With these set, git runs that maintenance in the foreground. An
+install that lacks them gets this as a small change on re-run; once set, nothing changes.
 
 ## Shell profile
 
@@ -128,9 +140,11 @@ Once core points at the fork, it lists:
 
 ## HOMEBREW_DEVELOPER
 
-If you have run a Homebrew developer command (or set `HOMEBREW_DEVELOPER`),
-`brew update` follows the fork's default branch instead of its release tags. The
-installer warns if `brew update` leaves Homebrew/brew off the release tag.
+In developer mode (`HOMEBREW_DEVELOPER` set; with fork releases 7.0.22 and earlier, also
+once any developer command such as `brew test` or `brew linkage` has run), `brew update` follows the fork's default
+branch (`intelbrew`) instead of its release tags. Unset it to follow releases again; for
+the developer-command case run `git -C "$(brew --repository)" config --unset
+homebrew.devcmdrun`. The installer warns if `brew update` leaves Homebrew/brew off the release tag.
 
 ## Options
 
@@ -145,6 +159,20 @@ With the short form, put options after `bash -s --`:
 `curl -fsSL https://intelbrew.sh | bash -s -- --yes`. Questions are always read from
 the terminal, not from the pipe. With no terminal at all (CI, `ssh` without `-t`) the
 installer stops, changing nothing, unless `--yes` is given.
+
+## Several users on one Mac
+
+Homebrew in `/usr/local` belongs to the user who installed it. If you run the installer
+as someone else, it stops before changing anything and names the owner: run it as that
+user. git refuses another user's repositories ("dubious ownership"), which is why the
+installer doesn't try to work with them. Intelbrew has no multi-user setup; the owner
+runs `brew`, and anyone else on the Mac needs their own arrangement with that account.
+
+On a fresh install, the installer needs sudo only to create or take ownership of
+directories under `/usr/local`; a standard (non-admin) account is told so up front. If
+another user's uninstall left directories under `/usr/local` that you can't write to
+(`lib/python3.x/site-packages`, `share/man/...`), the installer lists the ones brew needs
+in its plan and changes their owner (non-recursive, nothing is deleted).
 
 ## More questions
 
