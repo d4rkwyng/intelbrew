@@ -97,6 +97,10 @@ S
 cat >"$STUBS/stat" <<'S'
 #!/bin/bash
 if [[ -n "${STUB_OWNER:-}" && "$1 $2" == "-f %Su" ]]; then echo "$STUB_OWNER"; exit 0; fi
+# STUB_OWNERS=<file of "<path><TAB><user>" lines>: per-path owners (first match wins).
+if [[ -n "${STUB_OWNERS:-}" && "$1 $2" == "-f %Su" ]]; then
+  u="$(awk -F'\t' -v p="$3" '$1 == p { print $2; exit }' "$STUB_OWNERS")"; [[ -z "$u" ]] || { echo "$u"; exit 0; }
+fi
 exec /usr/bin/stat "$@"
 S
 cat >"$STUBS/id" <<'S'
@@ -1665,6 +1669,115 @@ check "plan line for cask" has "in $cask: git config maintenance.autoDetach fals
 check "cask set" test "$("$REAL_GIT" -C "$cask" config --local --get gc.autoDetach)" = false
 run_install INTELBREW_CASKS=0
 check "re-run: nothing to change" has "Nothing to change"
+finish
+
+# ---- VM2 retest 2026-12-22 -----------------------------------------------------
+start "retest 1: unwritable non-standard dirs are warned about, never chowned"
+mkdir -p "$P/etc/openssl@4/certs" "$P/var/homebrew/locks" "$P/etc/writable-ok"
+chmod 555 "$P/etc/openssl@4" "$P/var/homebrew/locks"
+printf '%s\totheruser\n' "$P/etc/openssl@4" "$P/var/homebrew/locks" >"$T/owners"
+interactive 'no\n' STUB_GROUPS="staff admin everyone" STUB_OWNERS="$T/owners"
+chmod 755 "$P/etc/openssl@4" "$P/var/homebrew/locks"
+check "WARNING in the plan" has "WARNING: 2 more directories under $P are not writable by"
+check "names openssl@4" has "$P/etc/openssl@4"
+check "names var/homebrew/locks" has "$P/var/homebrew/locks"
+check "gives the chown command" has "sudo chown -R \"$(id -un)\":admin"
+check "says installs will fail" has "will fail"
+check "writable dir not named" no_text "writable-ok"
+check "not in the chown list" bash -c '! grep -F "change owner to" <<<"$1" | grep -q openssl' _ "$OUT"
+check "no sudo run" bash -c "! grep -q '^sudo' '$LOG'"
+check "dirs still there" test -d "$P/etc/openssl@4/certs"
+finish
+
+start "retest 1: more than 10: names 10 and counts the rest"
+: >"$T/owners"
+for i in 01 02 03 04 05 06 07 08 09 10 11 12; do mkdir -p "$P/etc/leftover$i"; chmod 555 "$P/etc/leftover$i"; printf "%s\totheruser\n" "$P/etc/leftover$i" >>"$T/owners"; done
+interactive 'no\n' STUB_GROUPS="staff admin everyone" STUB_OWNERS="$T/owners"
+chmod 755 "$P"/etc/leftover*
+check "count" has "WARNING: 12 more directories"
+check "and 2 more" has "and 2 more"
+check "screen list capped at 10" test "$(grep -c "^      $P/etc/leftover" <<<"$OUT")" = 10
+check "chown command covers all 12, incl. ones not shown" bash -c 'l="$(grep "sudo chown -R" <<<"$1")"; [[ $(grep -o "leftover[0-9][0-9]" <<<"$l" | sort -u | wc -l) -eq 12 ]]' _ "$OUT"
+finish
+
+start "retest 1: nothing foreign: no warning"
+mkdir -p "$P/etc/fine"
+run_install
+check "no warning" no_text "WARNING:"
+finish
+
+start "retest 2: a mode-000 dir (can't be entered) is still listed"
+mkdir -p "$P/lib/pkgconfig"; chmod 000 "$P/lib/pkgconfig"
+interactive 'no\n' STUB_GROUPS="staff admin everyone"
+chmod 755 "$P/lib/pkgconfig"
+check "listed for chown" bash -c 'grep -F "change owner to" <<<"$1" | grep -qF "$2/lib/pkgconfig"' _ "$OUT" "$P"
+finish
+
+start "retest 2: a dir that can't be entered behind a symlinked ancestor is skipped"
+mkdir -p "$T/outside/man1" "$P/share"; chmod 000 "$T/outside/man1"
+ln -s "$T/outside" "$P/share/man"
+interactive 'no\n' STUB_GROUPS="staff admin everyone"
+chmod 755 "$T/outside/man1"
+check "plan shown" has "Plan:"
+check "not listed for chown" bash -c '! grep -F "change owner to" <<<"$1" | grep -qF share/man' _ "$OUT"
+finish
+
+start "retest 3: README/installer grep commands have no zsh-glob trap"
+check "README: explicit list, 2>/dev/null" grep -qF 'grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bashrc ~/.profile 2>/dev/null' "$HERE/../README.md"
+check "no ~/.z* glob in README, docs, install.sh" bash -c '! grep -nF "~/.z*" "$1"/README.md "$1"/docs/*.md "$1"/install.sh' _ "$HERE/.."
+check "no ~/.bash* glob" bash -c '! grep -nF "~/.bash*" "$1"/README.md "$1"/docs/*.md "$1"/install.sh' _ "$HERE/.."
+finish
+
+start "review: only the topmost unwritable dir of a subtree; Cellar only to the kegs"
+mkdir -p "$P/etc/top/sub/deeper" "$P/Cellar"
+chmod 555 "$P/etc/top/sub/deeper"; chmod 555 "$P/etc/top/sub"; chmod 555 "$P/etc/top"
+for i in $(seq 1 300); do mkdir -p "$P/Cellar/keg$i/1.0/bin"; chmod 555 "$P/Cellar/keg$i/1.0"; done
+printf '%s\totheruser\n' "$P/etc/top" "$P/etc/top/sub" "$P/etc/top/sub/deeper" >"$T/owners"
+t0=$SECONDS
+interactive 'no\n' STUB_GROUPS="staff admin everyone" STUB_OWNERS="$T/owners"
+elapsed=$((SECONDS - t0))
+chmod -R 755 "$P/etc/top" "$P/Cellar" 2>/dev/null
+check "1 directory reported" has "WARNING: 1 more directory"
+check "topmost named" has "$P/etc/top"
+check "child not named" no_text "etc/top/sub"
+check "kegs' insides never reported" no_text "keg1/1.0"
+check "300-keg Cellar scanned quickly" test "$elapsed" -lt 20
+finish
+
+start "review: name with a space, root vs other-user split, outside path absent"
+mkdir -p "$P/etc/my leftover" "$P/etc/rootdir" "$P/etc/minedir" "$T/outside-dir" "$P/share"
+chmod 555 "$P/etc/my leftover" "$P/etc/rootdir" "$P/etc/minedir" "$T/outside-dir"
+ln -s "$T/outside-dir" "$P/share/linked"
+printf '%s\t%s\n' "$P/etc/my leftover" otheruser "$P/etc/rootdir" root >"$T/owners"
+interactive 'no\n' STUB_GROUPS="staff admin everyone" STUB_OWNERS="$T/owners"
+chmod 755 "$P/etc/my leftover" "$P/etc/rootdir" "$P/etc/minedir" "$T/outside-dir"
+check "3 reported" has "WARNING: 3 more directories"
+chown_cmd="$(grep -A1 'To fix, if they are Homebrew' <<<"$OUT" | tail -1)"
+check "chown command has the other user's dir, quoted for a space" bash -c '[[ "$1" == *"my\ leftover"* ]]' _ "$chown_cmd"
+check "chown command lacks the root dir" bash -c '[[ "$1" != *rootdir* ]]' _ "$chown_cmd"
+check "chown command lacks my own dir" bash -c '[[ "$1" != *minedir* ]]' _ "$chown_cmd"
+check "root dir listed separately, no chown for it" has "Owned by root; may belong to other software; check before changing"
+check "own dir gets chmod, not chown" has "chmod -R u+w"
+check "outside path absent" no_text "outside-dir"
+finish
+
+start "review: accepting the plan chowns only the plan's dirs, never the warned ones"
+mkdir -p "$T/sudo-ok" "$P/lib/pkgconfig" "$P/etc/leftover"
+cat >"$T/sudo-ok/sudo" <<'SU'
+#!/bin/bash
+echo "sudo $*" >>"$STUB_LOG"
+[[ "$1" == chown || "$1" == chmod ]] && exit 0
+exec "$@"
+SU
+chmod +x "$T/sudo-ok/sudo"
+chmod 555 "$P/lib/pkgconfig" "$P/etc/leftover"
+printf '%s\totheruser\n' "$P/etc/leftover" >"$T/owners"
+run_install STUB_GROUPS="staff admin everyone" STUB_OWNERS="$T/owners" PATH="$T/sudo-ok:$STUBS:/usr/bin:/bin:/usr/sbin:/sbin"
+chmod 755 "$P/lib/pkgconfig" "$P/etc/leftover"
+check "exit 0" test "$RC" -eq 0
+check "chowned the plan's dir" bash -c "grep -E '^sudo chown .*$P/lib/pkgconfig' '$LOG' | grep -q ."
+check "never touched the warned dir" bash -c "! grep -q '^sudo.*etc/leftover' '$LOG'"
+check "no recursive chown run" bash -c "! grep -qE '^sudo chown -R' '$LOG'"
 finish
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
