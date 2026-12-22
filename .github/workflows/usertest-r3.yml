@@ -67,7 +67,7 @@ jobs:
           coverage)
             curl -fsSL https://formulae.brew.sh/api/analytics/install-on-request/30d.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join([i["formula"] for i in d["items"] if "/" not in i["formula"]][:400]))' > "$R/top400.txt"
             wc -l < "$R/top400.txt"
-            ZL "brew info --json=v2 \$(cat $R/top400.txt | tr '\n' ' ') > $R/info.json 2> $R/info.err"; tail -5 "$R/info.err"
+            ZL "HOMEBREW_EVAL_ALL=1 brew info --json=v2 --eval-all > $R/info.json 2> $R/info.err"; tail -5 "$R/info.err"
             python3 - "$R" <<'PY'
           import json, sys, os
           R = sys.argv[1]
