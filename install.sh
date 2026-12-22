@@ -232,7 +232,9 @@ git --version >/dev/null 2>&1 || die "git doesn't run, though the Command Line T
 # Full Xcode alone passes the check above (xcode-select -p is inside Xcode.app) and pours
 # bottles fine, but brew refuses every source build without the standalone CLT
 # ("Xcode alone is not sufficient"). Warn now rather than at the first source build.
-if [[ "${clt_path:-}" == *.app/* ]] && ! pkgutil --pkg-info=com.apple.pkg.CLTools_Executables >/dev/null 2>&1; then
+CLT_DIR="${INTELBREW_CLT_DIR:-/Library/Developer/CommandLineTools}"   # override for tests only
+if [[ "${clt_path:-}" == *.app/* && ! -x "$CLT_DIR/usr/bin/git" ]] &&
+   ! pkgutil --pkg-info=com.apple.pkg.CLTools_Executables >/dev/null 2>&1; then
   warn "Only full Xcode is installed, not the standalone Command Line Tools. Bottles install fine, but brew refuses to build anything from source without them. To install them: xcode-select --install"
 fi
 
@@ -372,7 +374,7 @@ plan_profiles() {
     # Two names for one file (~/.zprofile -> ~/.zshenv, a hard link): plan it once, or
     # the second rewrite, written through the link, undoes the first.
     if [[ -e "$f" ]]; then
-      id="$(stat -L -f '%d:%i' "$f" 2>/dev/null || true)"
+      id="$(/usr/bin/stat -L -f '%d:%i' "$f" 2>/dev/null || true)"
       if [[ -n "$id" ]]; then
         [[ "$seen_ids" != *" $id "* ]] || continue
         seen_ids="$seen_ids$id "
@@ -1127,8 +1129,8 @@ case "$core_action" in
     # (network drop, Ctrl-C) would make the retry skip the switch and keep the old formulae.
     # `config remote.origin.url` rather than `remote set-url`: works with no origin too.
     run git -C "$core" fetch --force "$CORE_GIT_REMOTE" "+refs/heads/*:refs/remotes/origin/*"
-    run git -C "$core" checkout --force -B main origin/main
     run git -C "$core" config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
+    run git -C "$core" checkout --force -B main origin/main
     run git -C "$core" config remote.origin.url "$CORE_GIT_REMOTE"
     [[ "$(git -C "$core" rev-parse HEAD)" == "$(git -C "$core" rev-parse origin/main)" ]] \
       || die "$core is not at the fork's main after the switch. Setup FAILED." ;;
@@ -1203,7 +1205,7 @@ fi
 # Another brew earlier on PATH (~/homebrew, a leftover /opt/homebrew) would keep
 # answering to plain `brew` after this succeeds.
 first_brew="$(command -v brew 2>/dev/null || true)"
-if [[ -n "$first_brew" && "$first_brew" != "$BREW" ]]; then
+if [[ -n "$first_brew" && ! "$first_brew" -ef "$BREW" ]]; then
   warn "Plain \`brew\` in this shell runs $first_brew, not $BREW. Intelbrew is set up in $BREW; take $(dirname "$first_brew") off your PATH (or uninstall that Homebrew) so \`brew\` uses Intelbrew."
 fi
 

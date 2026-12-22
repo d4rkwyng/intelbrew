@@ -190,7 +190,7 @@ The `set-head` line matters: without it `brew update` still looks for the fork's
 is none).
 
 Then remove the fork's core clone: `brew untap homebrew/core`. Upstream Homebrew uses its
-API and doesn't need it, and a clone left behind still fetches from the fork. If brew
+API and doesn't need it, and a clone left behind still points at the fork. If brew
 says `Untapping homebrew/core is not allowed`, an `export` line is still being read:
 run the `grep` above again.
 

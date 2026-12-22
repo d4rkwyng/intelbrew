@@ -1854,15 +1854,36 @@ finish
 
 start "astra: Xcode without the standalone CLT: warns that source builds need them"
 mkdir -p "$T/Xcode.app/Contents/Developer"
-run_install STUB_XCODE_SELECT="$T/Xcode.app/Contents/Developer" STUB_PKGUTIL=no
+run_install STUB_XCODE_SELECT="$T/Xcode.app/Contents/Developer" STUB_PKGUTIL=no INTELBREW_CLT_DIR="$T/no-clt"
 check "exit 0" test "$RC" -eq 0
 check "warns" has "Only full Xcode is installed, not the standalone Command Line Tools"
 finish
 
 start "astra: CLT installed: no Xcode-only warning"
-run_install
+run_install INTELBREW_CLT_DIR="$T/no-clt"
 check "exit 0" test "$RC" -eq 0
 check "no warning" not_has "Only full Xcode"
+check "no other-brew warning" not_has "Plain \`brew\` in this shell runs"
+finish
+
+start "astra: Xcode selected but the CLT receipt present: no warning"
+mkdir -p "$T/Xcode.app/Contents/Developer"
+run_install STUB_XCODE_SELECT="$T/Xcode.app/Contents/Developer" STUB_PKGUTIL=yes INTELBREW_CLT_DIR="$T/no-clt"
+check "exit 0" test "$RC" -eq 0
+check "no warning" not_has "Only full Xcode"
+finish
+
+start "astra: Xcode selected, CLT directory present without a receipt: no warning"
+mkdir -p "$T/Xcode.app/Contents/Developer" "$T/clt/usr/bin"; printf '#!/bin/sh\n' >"$T/clt/usr/bin/git"; chmod +x "$T/clt/usr/bin/git"
+run_install STUB_XCODE_SELECT="$T/Xcode.app/Contents/Developer" STUB_PKGUTIL=no INTELBREW_CLT_DIR="$T/clt"
+check "exit 0" test "$RC" -eq 0
+check "no warning" not_has "Only full Xcode"
+finish
+
+start "astra: the installed brew itself first on PATH (other spelling): no warning"
+make_existing "$UPSTREAM_URL" upstream
+run_install PATH="$P/bin/:$STUBS:/usr/bin:/bin:/usr/sbin:/sbin"
+check "exit 0" test "$RC" -eq 0
 check "no other-brew warning" not_has "Plain \`brew\` in this shell runs"
 finish
 
