@@ -104,6 +104,14 @@ cat >"$STUBS/id" <<'S'
 if [[ -n "${STUB_GROUPS:-}" && "${1:-}" == "-Gn" ]]; then echo "$STUB_GROUPS"; exit 0; fi
 exec /usr/bin/id "$@"
 S
+cat >"$STUBS/dsmemberutil" <<'S'
+#!/bin/bash
+# STUB_GROUPS (admin in it or not) or STUB_DSMEMBER=yes|no decides; else the real one.
+m="${STUB_DSMEMBER:-}"
+[[ -n "$m" || -z "${STUB_GROUPS:-}" ]] || { [[ " $STUB_GROUPS " == *" admin "* ]] && m=yes || m=no; }
+[[ -n "$m" ]] || exec /usr/sbin/dsmemberutil "$@"
+[[ "$m" == yes ]] && echo "user is a member of the group" || echo "user is not a member of the group"
+S
 cat >"$STUBS/git" <<S
 #!/bin/bash
 echo "git \$*" >>"\$STUB_LOG"
@@ -1527,6 +1535,58 @@ start "usertest 7: one zsh file keeps 'has'"
 run_install
 run_install
 check "'has'" has "$H/.zshenv has all three settings"
+finish
+
+start "review 2: an ancestor symlink (share/man -> outside) keeps the chown inside the prefix"
+mkdir -p "$T/outside/man1" "$P/share"; chmod 555 "$T/outside/man1" "$T/outside"
+ln -s "$T/outside" "$P/share/man"
+mkdir -p "$P/lib/pkgconfig"; chmod 555 "$P/lib/pkgconfig"
+interactive 'no\n' STUB_GROUPS="staff admin everyone"
+chmod 755 "$T/outside" "$T/outside/man1" "$P/lib/pkgconfig"
+chown_line="$(grep -F 'change owner to' <<<"$OUT")"
+check "inside-prefix dir listed" bash -c '[[ "$1" == *"$2/lib/pkgconfig"* ]]' _ "$chown_line" "$P"
+check "share/man/man1 not listed" bash -c '[[ "$1" != *share/man* ]]' _ "$chown_line"
+finish
+
+start "review 3: Homebrew owned by root: no 'run as root', gives the chown advice"
+make_existing "$FORK_URL"
+run_install STUB_OWNER=root
+check "nonzero" test "$RC" -ne 0
+check "says root unsupported" has "owned by root, which Homebrew doesn't support"
+check "advice" has "sudo chown -R \"$(id -un):admin\" \"$P/Homebrew\""
+check "run again" has "run this installer again"
+check "not 'as root'" no_text "Run the installer as root"
+check "never runs sudo" bash -c "! grep -q '^sudo' '$LOG'"
+finish
+
+start "review 5: dsmemberutil says admin though id -Gn lacks it: no complaint"
+mkdir -p "$P/lib"; chmod 555 "$P/lib"
+interactive 'no\n' STUB_GROUPS="staff everyone" STUB_DSMEMBER=yes
+chmod 755 "$P/lib"
+check "no admin complaint" no_text "not an administrator"
+check "plan shown" has "Plan:"
+finish
+
+start "review 5: dsmemberutil says not admin though id -Gn has it: complaint"
+mkdir -p "$P/lib"; chmod 555 "$P/lib"
+run_install STUB_GROUPS="staff admin everyone" STUB_DSMEMBER=no
+chmod 755 "$P/lib"
+check "says not an administrator" has "not an administrator"
+finish
+
+start "review 4: developer-mode warning names the devcmdrun unset command"
+make_existing "$UPSTREAM_URL"
+run_install STUB_UPDATE_BREW_REF="$BREW_FORK_MAIN"
+check "names it" has 'config --unset homebrew.devcmdrun'
+finish
+
+start "review 1: set-head failing is not fatal and is shown like a command"
+make_existing "$UPSTREAM_URL" upstream
+run_install STUB_GIT_FAIL="remote set-head"
+check "exit 0" test "$RC" -eq 0
+check "printed as a command" has "+ git -C $P/Homebrew remote set-head origin --auto"
+check "warning" has "Could not update origin/HEAD"
+check "carried on to brew update" logged "brew update"
 finish
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

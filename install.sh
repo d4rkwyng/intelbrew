@@ -439,6 +439,9 @@ if [[ -e "$BREW" || ( -e "$REPOSITORY" && "$repo_empty" == 0 ) ]]; then
   repo_owner="$(stat -f %Su "$REPOSITORY" 2>/dev/null || true)"
   me="$(id -un)"
   if [[ -n "$repo_owner" && "$repo_owner" != "$me" ]]; then
+    if [[ "$repo_owner" == root ]]; then
+      die "The Homebrew at $PREFIX is owned by root, which Homebrew doesn't support. To take it over as $me, run: sudo chown -R \"$me:admin\" \"$REPOSITORY\" (this installer never does that itself), then run this installer again. Nothing was changed."
+    fi
     die "The Homebrew at $PREFIX belongs to user $repo_owner, and you are $me. Run the installer as $repo_owner, or, as an administrator, see https://github.com/d4rkwyng/intelbrew/blob/main/docs/installer.md#several-users-on-one-mac. Nothing was changed."
   fi
   # Tell the user what is already there, and let them switch it in place,
@@ -679,16 +682,32 @@ if [[ "$mode" == "fresh" ]]; then
     elif [[ ! -w "$PREFIX/$d" ]]; then unwritable+=("$PREFIX/$d")
     fi
   done
+  real_prefix="$(cd -P "$PREFIX" 2>/dev/null && pwd -P || printf '%s' "$PREFIX")"
   # lib/python*/site-packages: brew's doctor checks them too.
   for d in "${extra_dirs[@]}" "$PREFIX"/lib/python*/site-packages; do
     d="${d#"$PREFIX"/}"
-    if [[ -d "$PREFIX/$d" && ! -L "$PREFIX/$d" && ! -w "$PREFIX/$d" ]]; then unwritable+=("$PREFIX/$d"); fi
+    [[ -d "$PREFIX/$d" && ! -L "$PREFIX/$d" && ! -w "$PREFIX/$d" ]] || continue
+    # An ancestor symlink (share/man -> elsewhere) must not lead the chown outside the
+    # prefix: only paths whose physical location is still under the physical prefix.
+    real_d="$(cd -P "$PREFIX/$d" 2>/dev/null && pwd -P)" || continue
+    [[ "$real_d" == "$real_prefix"/* ]] || continue
+    unwritable+=("$PREFIX/$d")
   done
   # sudo is needed to create under an unwritable prefix, or to chown anything. Say so
   # now if this user isn't an administrator, instead of a bare "sudo: a password is
   # required" after the plan was accepted.
   if { (( ${#missing[@]} > 0 )) && [[ ! -w "$PREFIX" ]]; } || (( ${#unwritable[@]} > 0 )); then
-    if groups_of_me="$(id -Gn 2>/dev/null)" && [[ " $groups_of_me " != *" admin "* ]]; then
+    # dsmemberutil asks the directory service; `id -Gn` can truncate long group lists, so
+    # it is only the fallback.
+    not_admin=0
+    if command -v dsmemberutil >/dev/null 2>&1 &&
+       admin_answer="$(dsmemberutil checkmembership -U "$(id -un)" -G admin 2>/dev/null)" &&
+       [[ -n "$admin_answer" ]]; then
+      [[ "$admin_answer" == *"is a member of the group"* ]] || not_admin=1
+    elif groups_of_me="$(id -Gn 2>/dev/null)" && [[ " $groups_of_me " != *" admin "* ]]; then
+      not_admin=1
+    fi
+    if (( not_admin )); then
       die "This needs sudo (to create or take ownership of directories under $PREFIX), and $(id -un) is not an administrator of this Mac. Run the installer as an administrator account instead, or ask one to run it. Nothing was changed."
     fi
   fi
@@ -945,8 +964,12 @@ case "$brew_action" in
     # A stock clone keeps origin/HEAD -> origin/main, but the fork's `main` is a stale
     # mirror: its default branch is `intelbrew`. Without this, developer-mode
     # `brew update` follows the stale one. Offline or refused: not worth failing for.
-    run git -C "$brew_repo" remote set-head origin --auto \
-      || warn "Could not update origin/HEAD (git remote set-head origin --auto failed). Homebrew/brew is set up; to fix it later, run: git -C \"$brew_repo\" remote set-head origin --auto"
+    # Not `run ... || warn`: under bash 3.2 set -e can stay active inside a function
+    # called on the left of ||, aborting at the failure instead of warning.
+    printf '+ git -C %s remote set-head origin --auto\n' "$brew_repo"
+    if ! git -C "$brew_repo" remote set-head origin --auto; then
+      warn "Could not update origin/HEAD (git remote set-head origin --auto failed). Homebrew/brew is set up; to fix it later, run: git -C \"$brew_repo\" remote set-head origin --auto"
+    fi
     for t in ${stale_tags[@]+"${stale_tags[@]}"}; do
       run git -C "$brew_repo" tag -d "$t"
     done
@@ -992,7 +1015,7 @@ if (( need_update )); then
     if [[ "$(git -C "$brew_repo" rev-parse -q --verify 'HEAD^{commit}')" != "$(git -C "$brew_repo" rev-parse -q --verify "refs/tags/$fork_tag^{commit}" 2>/dev/null || true)" ]]; then
       # cmd/update.sh ~595-602: developer mode follows the fork's default branch, not its
       # release tags. (Older brew fork releases also did so after any developer command.)
-      warn "After brew update, Homebrew/brew is at $(git -C "$brew_repo" describe --tags --always 2>/dev/null), not the fork's release tag $fork_tag. In developer mode (HOMEBREW_DEVELOPER) brew update follows the fork's default branch \`intelbrew\` instead of release tags; unset HOMEBREW_DEVELOPER to follow releases again."
+      warn "After brew update, Homebrew/brew is at $(git -C "$brew_repo" describe --tags --always 2>/dev/null), not the fork's release tag $fork_tag. In developer mode (HOMEBREW_DEVELOPER) brew update follows the fork's default branch \`intelbrew\` instead of release tags; unset HOMEBREW_DEVELOPER to follow releases again. With fork releases 7.0.22 and earlier any developer command (brew test, brew linkage...) does it too: run  git -C \"\$(brew --repository)\" config --unset homebrew.devcmdrun"
     fi
   fi
 fi
