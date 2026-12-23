@@ -479,7 +479,7 @@ if [[ -e "$BREW" || ( -e "$REPOSITORY" && "$repo_empty" == 0 ) ]]; then
        git -C "$REPOSITORY" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
       die "Found Homebrew in $REPOSITORY but no $BREW: an earlier install stopped just before linking it. Run:  ln -s ../Homebrew/bin/brew \"$BREW\"  then run this again. Nothing was changed."
     elif [[ ! -e "$BREW" && ! -L "$BREW" ]] && is_unborn_clone "$REPOSITORY"; then
-      die "$REPOSITORY holds an unfinished download of Homebrew/brew (no commits yet) from an earlier install that was interrupted. Remove it:  rm -rf \"$REPOSITORY\"  then run this again. Nothing was changed."
+      die "$REPOSITORY holds an unfinished download of Homebrew/brew (no commits yet) from an earlier install that was interrupted. Remove it (only that .git; the empty folder is reused):  rm -rf \"$REPOSITORY/.git\"  then run this again. Nothing was changed."
     fi
     die "Found a partial Homebrew ($BREW or $REPOSITORY missing or not a git checkout). Fix or remove it yourself, then run this again."
   fi
@@ -509,7 +509,7 @@ if [[ -e "$BREW" || ( -e "$REPOSITORY" && "$repo_empty" == 0 ) ]]; then
   printf '    %s\n    formulae from: %s\n    installed formulae: %s\n' \
     "${existing_version:-unknown version}" "$existing_source" "${existing_count:-?}"
   if [[ "$ASSUME_YES" == "1" ]]; then
-    say "--yes given: switching it to Intelbrew in place (installed packages are kept)."
+    say "--yes given: checking it and switching whatever is not yet Intelbrew, in place (installed packages are kept)."
   else
     cat >&4 <<'EOF'
   [S] Switch it to Intelbrew in place (default). Installed packages are kept as
