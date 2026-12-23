@@ -1960,8 +1960,42 @@ start "fish with XDG_CONFIG_HOME: file goes under it"
 SH="$STUBS/fish" run_install XDG_CONFIG_HOME="$H/xdg"
 check "exit 0" test "$RC" -eq 0
 check "file under XDG_CONFIG_HOME" grep -qxF "$LINE_REMOTE" "$H/xdg/fish/conf.d/intelbrew.fish"
-check "not under ~/.config" test ! -e "$H/$FISH_CONF_REL"
-check "probe sees it" has "Checked: a new nonlogin fish shell sees all three settings."
+check "also under ~/.config (a new terminal may lack XDG_CONFIG_HOME)" grep -qxF "$LINE_REMOTE" "$H/$FISH_CONF_REL"
+check "probe without it" has "Checked: a new nonlogin fish shell sees all three settings."
+check "probe with it" has "Checked: a new nonlogin fish shell with XDG_CONFIG_HOME=$H/xdg sees all three settings."
+finish
+
+start "core tap whose HEAD does not resolve but has refs: no repair, nothing changed"
+make_existing "$FORK_URL"
+"$REAL_GIT" -C "$(core_dir)" symbolic-ref HEAD refs/heads/gone
+echo "local edit" >>"$(core_dir)/Formula.rb"
+before="$(snapshot)"
+run_install
+check "nonzero" test "$RC" -ne 0
+check "says git cannot read" has "git cannot read the current commit"
+check "no repair planned" not_has "an earlier download was interrupted"
+check "local edit kept" grep -q "local edit" "$(core_dir)/Formula.rb"
+check "nothing changed" test "$before" = "$(snapshot)"
+finish
+
+start "interrupted core tap with the upstream origin: plan names the origin change"
+make_existing none
+"$REAL_GIT" init -q "$(core_dir)"
+"$REAL_GIT" -C "$(core_dir)" remote add origin "$UPSTREAM_URL"
+run_install
+check "exit 0" test "$RC" -eq 0
+check "plan names the origin change" has "set origin to $FORK_URL (was $UPSTREAM_URL)"
+check "origin fork" remote_is "$FORK_URL"
+check "core at fork main" test "$("$REAL_GIT" -C "$(core_dir)" rev-parse HEAD)" = "$FORK_MAIN"
+finish
+
+start "Homebrew/ with history but an unresolvable HEAD and no bin/brew link: no rm advice"
+"$REAL_GIT" clone -q "$BREW_FORK" "$P/Homebrew"
+"$REAL_GIT" -C "$P/Homebrew" symbolic-ref HEAD refs/heads/gone
+run_install
+check "nonzero" test "$RC" -ne 0
+check "no rm advice" not_has "rm -rf"
+check "generic partial message" has "partial Homebrew"
 finish
 
 start "interrupted brew tap homebrew/core (no commits): re-run finishes it"

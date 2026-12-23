@@ -297,14 +297,18 @@ case "${SHELL:-}" in
   */fish)
     # fish reads every conf.d/*.fish at startup, login or not, and its `export` takes
     # the same three lines. An installer-owned file: nothing else in it is touched.
-    targets=("${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/intelbrew.fish") ;;
+    # A new terminal's fish may not have this shell's XDG_CONFIG_HOME (often set in
+    # config.fish itself), so with one set write both places, as for ZDOTDIR above.
+    targets=("${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/intelbrew.fish")
+    [[ -z "${XDG_CONFIG_HOME:-}" || "${XDG_CONFIG_HOME%/}" == "$HOME/.config" ]] ||
+      targets+=("$HOME/.config/fish/conf.d/intelbrew.fish") ;;
 esac
 # Every zsh/bash startup file in which an existing line gets rewritten.
 scan_files=("$zdot/.zshenv" "$zdot/.zprofile" "$zdot/.zshrc" "$zdot/.zlogin")
 [[ "${zdot%/}" == "${HOME%/}" ]] || scan_files+=("$HOME/.zshenv")
 scan_files+=("$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$HOME/.bashrc")
 # fish's file is never another shell's: scanned (and so written) only when it is the target.
-[[ "${SHELL:-}" != */fish ]] || scan_files+=("${targets[0]}")
+[[ "${SHELL:-}" != */fish ]] || scan_files+=("${targets[@]}")
 
 # Writes to $2 the new content of profile $1: every line that is a single
 # HOMEBREW_CORE_GIT_REMOTE= / HOMEBREW_NO_INSTALL_FROM_API= / HOMEBREW_BREW_GIT_REMOTE=
@@ -431,6 +435,16 @@ show_profile_plan() {
 export HOMEBREW_NO_INSTALL_FROM_API=1
 export HOMEBREW_CORE_GIT_REMOTE="$CORE_GIT_REMOTE"
 
+is_unborn_clone() {  # is $1 a clone that never got anything: readable .git, no refs, nothing in its tree?
+  # Positive evidence only. A HEAD that does not resolve can also be a corrupt ref, an
+  # orphan branch or git refusing another user's repo ("dubious ownership"); none of
+  # those may be "repaired" or removed.
+  local refs st
+  [[ -d "$1/.git" ]] && git -C "$1" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  refs="$(git -C "$1" for-each-ref --count=1 2>/dev/null)" || return 1
+  st="$(git -C "$1" status --porcelain 2>/dev/null)" || return 1
+  [[ -z "$refs" && -z "$st" ]]
+}
 origin_of() {  # origin URL of git repo $1, as `git remote get-url origin` prints it
   git -C "$1" remote get-url origin 2>/dev/null \
     || git -C "$1" config --get remote.origin.url 2>/dev/null || true
@@ -461,11 +475,10 @@ if [[ -e "$BREW" || ( -e "$REPOSITORY" && "$repo_empty" == 0 ) ]]; then
   if ! [[ -x "$BREW" && -d "$REPOSITORY/.git" ]]; then
     # What an install killed after its clone leaves (SIGKILL, power loss: a Ctrl-C'd
     # clone is cleaned up by git, see repo_empty above). Name the exact next step.
-    if [[ ! -e "$BREW" && ! -L "$BREW" && -x "$REPOSITORY/bin/brew" ]] &&
+    if [[ ! -e "$BREW" && ! -L "$BREW" && -d "$REPOSITORY/.git" && -x "$REPOSITORY/bin/brew" ]] &&
        git -C "$REPOSITORY" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
       die "Found Homebrew in $REPOSITORY but no $BREW: an earlier install stopped just before linking it. Run:  ln -s ../Homebrew/bin/brew \"$BREW\"  then run this again. Nothing was changed."
-    elif [[ ! -e "$BREW" && ! -L "$BREW" && -d "$REPOSITORY/.git" ]] &&
-         ! git -C "$REPOSITORY" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
+    elif [[ ! -e "$BREW" && ! -L "$BREW" ]] && is_unborn_clone "$REPOSITORY"; then
       die "$REPOSITORY holds an unfinished download of Homebrew/brew (no commits yet) from an earlier install that was interrupted. Remove it:  rm -rf \"$REPOSITORY\"  then run this again. Nothing was changed."
     fi
     die "Found a partial Homebrew ($BREW or $REPOSITORY missing or not a git checkout). Fix or remove it yourself, then run this again."
@@ -554,6 +567,8 @@ if [[ "$mode" == "existing" ]]; then
     # An interrupted `brew tap homebrew/core` (Ctrl-C, kill, power loss) leaves a .git
     # with its origin set and no commit. brew then finds no formulae, and brew update
     # says "Already up-to-date". Finish it the way a switch does: fetch, check out main.
+    is_unborn_clone "$core" \
+      || die "git cannot read the current commit of $core ($(git -C "$core" rev-parse --verify 'HEAD^{commit}' 2>&1 | head -1)). Fix that, then run this again. Nothing was changed."
     current="$(git -C "$core" config --get remote.origin.url 2>/dev/null || true)"
     core_action=repair
   else
@@ -1064,6 +1079,7 @@ case "$core_action" in
           printf '    fetch it and check out its main: local branch "main" is reset to origin/main;\n'
           printf '    any local commits on it are discarded (the tree is clean, checked above)\n' ;;
   repair) printf '  in %s: an earlier download was interrupted (no commits yet).\n' "$core"
+          is_core_origin "$core" || printf '    set origin to %s (was %s)\n' "$CORE_GIT_REMOTE" "${current:-unset}"
           printf '    fetch %s again (about 1.3 GB) and check out its main\n' "$CORE_GIT_REMOTE" ;;
 esac
 detach_note='git config maintenance.autoDetach false and gc.autoDetach false (git'"'"'s auto maintenance then runs in the foreground, so it cannot hold the lock of the next brew update)'
@@ -1206,8 +1222,9 @@ shell_sees() {  # shell_sees login|nonlogin [zdotdir]: prints "<core>|<api>|<bre
     */zsh:nonlogin)  env -i HOME="$HOME" ${zd[@]+"${zd[@]}"} zsh -c "$probe" 2>/dev/null ;;
     */zsh:login)     env -i HOME="$HOME" ${zd[@]+"${zd[@]}"} zsh -lc "$probe" 2>/dev/null ;;
     # fish is usually not on env -i's default PATH: run it by $SHELL's full path.
-    */fish:login)    env -i HOME="$HOME" ${XDG_CONFIG_HOME:+XDG_CONFIG_HOME="$XDG_CONFIG_HOME"} "$SHELL" -lc "$probe" 2>/dev/null ;;
-    */fish:nonlogin) env -i HOME="$HOME" ${XDG_CONFIG_HOME:+XDG_CONFIG_HOME="$XDG_CONFIG_HOME"} "$SHELL" -c "$probe" 2>/dev/null ;;
+    # For fish, $2 is an XDG_CONFIG_HOME to probe with.
+    */fish:login)    env -i HOME="$HOME" ${2:+XDG_CONFIG_HOME="$2"} "$SHELL" -lc "$probe" 2>/dev/null ;;
+    */fish:nonlogin) env -i HOME="$HOME" ${2:+XDG_CONFIG_HOME="$2"} "$SHELL" -c "$probe" 2>/dev/null ;;
     */bash:login)    env -i HOME="$HOME" bash -lc "$probe" 2>/dev/null ;;
     */bash:nonlogin) env -i HOME="$HOME" bash -ic "$probe" 2>/dev/null </dev/null ;;
   esac
@@ -1217,6 +1234,15 @@ if (( ${#targets[@]} > 0 )); then
   # ~/.zshenv itself); and, if ZDOTDIR is set, also with it (as when launchd sets it).
   probe_zd=("")
   [[ "${SHELL:-}" != */zsh || -z "${ZDOTDIR:-}" ]] || probe_zd+=("$ZDOTDIR")
+  zvar=ZDOTDIR
+  # shellcheck disable=SC2088  # printed for the user to run, not expanded here
+  grep_hint="~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.bashrc ~/.profile"
+  if [[ "${SHELL:-}" == */fish ]]; then
+    zvar=XDG_CONFIG_HOME
+    # shellcheck disable=SC2088
+    grep_hint="~/.config/fish/config.fish ~/.config/fish/conf.d/*.fish"
+    [[ -z "${XDG_CONFIG_HOME:-}" ]] || probe_zd+=("$XDG_CONFIG_HOME")
+  fi
   for zd in "${probe_zd[@]}"; do
     for how in login nonlogin; do
       seen="$(shell_sees "$how" "$zd" || true)"
@@ -1224,9 +1250,9 @@ if (( ${#targets[@]} > 0 )); then
       seen_api="${seen_rest%%|*}"; seen_brew="${seen_rest#*|}"
       if [[ "$(normalize_url "$seen_core")" != "$CORE_GIT_REMOTE" || "$seen_api" != "1" ]] ||
          ! is_brew_fork "$seen_brew"; then
-        warn "A new $how ${SHELL##*/} shell${zd:+ with ZDOTDIR=$zd} does not see all three settings (got '${seen:-nothing}'). Something later in your startup files may override them; check with: grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.bashrc ~/.profile 2>/dev/null"
+        warn "A new $how ${SHELL##*/} shell${zd:+ with $zvar=$zd} does not see all three settings (got '${seen:-nothing}'). Something later in your startup files may override them; check with: grep -n HOMEBREW_ $grep_hint 2>/dev/null"
       else
-        say "Checked: a new $how ${SHELL##*/} shell${zd:+ with ZDOTDIR=$zd} sees all three settings."
+        say "Checked: a new $how ${SHELL##*/} shell${zd:+ with $zvar=$zd} sees all three settings."
       fi
     done
   done
