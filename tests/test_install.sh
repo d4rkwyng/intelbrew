@@ -2035,8 +2035,12 @@ start "Homebrew/.git with no commits (clone killed): names the rm"
 before="$(snapshot)"
 run_install
 check "nonzero" test "$RC" -ne 0
-check "names the rm" has "rm -rf \"$P/Homebrew\""
+check "names the rm of .git only (the prefix folder may not be the user's to remove)" has "rm -rf \"$P/Homebrew/.git\""
 check "nothing changed" test "$before" = "$(snapshot)"
+# Following the advice must work without sudo and lead to a normal install.
+"$REAL_GIT" -C "$P/Homebrew" rev-parse --git-dir >/dev/null && rm -rf "$P/Homebrew/.git"
+run_install
+check "after the advice: installs" fresh_ok
 finish
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
