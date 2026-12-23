@@ -294,11 +294,17 @@ case "${SHELL:-}" in
     else targets=("$HOME/.bash_profile")
     fi
     targets+=("$HOME/.bashrc") ;;
+  */fish)
+    # fish reads every conf.d/*.fish at startup, login or not, and its `export` takes
+    # the same three lines. An installer-owned file: nothing else in it is touched.
+    targets=("${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/intelbrew.fish") ;;
 esac
 # Every zsh/bash startup file in which an existing line gets rewritten.
 scan_files=("$zdot/.zshenv" "$zdot/.zprofile" "$zdot/.zshrc" "$zdot/.zlogin")
 [[ "${zdot%/}" == "${HOME%/}" ]] || scan_files+=("$HOME/.zshenv")
 scan_files+=("$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$HOME/.bashrc")
+# fish's file is never another shell's: scanned (and so written) only when it is the target.
+[[ "${SHELL:-}" != */fish ]] || scan_files+=("${targets[0]}")
 
 # Writes to $2 the new content of profile $1: every line that is a single
 # HOMEBREW_CORE_GIT_REMOTE= / HOMEBREW_NO_INSTALL_FROM_API= / HOMEBREW_BREW_GIT_REMOTE=
@@ -399,6 +405,7 @@ apply_profiles() {
       printf '+ rewrite %s\n' "$f"
       cat "$new" >"$f"     # in place: keeps permissions, owner and symlinks
     else
+      [[ -d "${f%/*}" ]] || run mkdir -p "${f%/*}"   # fish's conf.d may not exist yet
       printf '+ create %s\n' "$f"
       cat "$new" >"$f"
     fi
@@ -451,8 +458,18 @@ if [[ -d "$REPOSITORY" && ! -L "$REPOSITORY" && ! -e "$BREW" && ! -L "$BREW" &&
   repo_empty=1
 fi
 if [[ -e "$BREW" || ( -e "$REPOSITORY" && "$repo_empty" == 0 ) ]]; then
-  [[ -x "$BREW" && -d "$REPOSITORY/.git" ]] \
-    || die "Found a partial Homebrew ($BREW or $REPOSITORY missing or not a git checkout). Fix or remove it yourself, then run this again."
+  if ! [[ -x "$BREW" && -d "$REPOSITORY/.git" ]]; then
+    # What an install killed after its clone leaves (SIGKILL, power loss: a Ctrl-C'd
+    # clone is cleaned up by git, see repo_empty above). Name the exact next step.
+    if [[ ! -e "$BREW" && ! -L "$BREW" && -x "$REPOSITORY/bin/brew" ]] &&
+       git -C "$REPOSITORY" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
+      die "Found Homebrew in $REPOSITORY but no $BREW: an earlier install stopped just before linking it. Run:  ln -s ../Homebrew/bin/brew \"$BREW\"  then run this again. Nothing was changed."
+    elif [[ ! -e "$BREW" && ! -L "$BREW" && -d "$REPOSITORY/.git" ]] &&
+         ! git -C "$REPOSITORY" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
+      die "$REPOSITORY holds an unfinished download of Homebrew/brew (no commits yet) from an earlier install that was interrupted. Remove it:  rm -rf \"$REPOSITORY\"  then run this again. Nothing was changed."
+    fi
+    die "Found a partial Homebrew ($BREW or $REPOSITORY missing or not a git checkout). Fix or remove it yourself, then run this again."
+  fi
   mode=existing
   # Homebrew belonging to another user: git refuses its repositories ("dubious
   # ownership"), every probe below would fail silently and the plan would state wrong
@@ -526,13 +543,19 @@ else
 fi
 
 core=""
-core_action=none   # none | tap | switch
+core_action=none   # none | tap | switch | repair
 if [[ "$mode" == "existing" ]]; then
   core="$("$BREW" --repository homebrew/core)"
   if [[ ! -e "$core" ]]; then
     core_action=tap
   elif [[ ! -d "$core/.git" ]]; then
     die "$core exists but is not a git checkout. Move it aside, then run this again."
+  elif ! git -C "$core" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
+    # An interrupted `brew tap homebrew/core` (Ctrl-C, kill, power loss) leaves a .git
+    # with its origin set and no commit. brew then finds no formulae, and brew update
+    # says "Already up-to-date". Finish it the way a switch does: fetch, check out main.
+    current="$(git -C "$core" config --get remote.origin.url 2>/dev/null || true)"
+    core_action=repair
   else
     # Checked even when the profile settings are already right: the env vars alone
     # don't move an existing tap (only `brew update` does, and only with them set),
@@ -957,7 +980,7 @@ if [[ "$core_action" == "none" && ${#profile_changes[@]} -eq 0 && "$brew_action"
     say "Already set up: Homebrew/brew comes from $BREW_GIT_REMOTE${fork_tag:+ ($fork_tag)}, homebrew/core from $CORE_GIT_REMOTE, and $target_text all three settings. Nothing to change."
   else
     say "Homebrew/brew already comes from $BREW_GIT_REMOTE and homebrew/core from $CORE_GIT_REMOTE. Nothing to change."
-    warn "Unrecognised login shell (${SHELL:-unset}). Make sure its startup file has:"
+    warn "Unrecognised login shell (${SHELL:-unset}): this installer only sets up zsh, bash and fish, and wrote nothing for it. brew run from it will NOT use Intelbrew until its startup file has:"
     printf '  %s\n  %s\n  %s\n' "$LINE_API" "$LINE_REMOTE" "$LINE_BREW"
   fi
   case "$cask_action" in
@@ -1040,6 +1063,8 @@ case "$core_action" in
           printf '    set origin to %s (was %s)\n' "$CORE_GIT_REMOTE" "${current:-unset}"
           printf '    fetch it and check out its main: local branch "main" is reset to origin/main;\n'
           printf '    any local commits on it are discarded (the tree is clean, checked above)\n' ;;
+  repair) printf '  in %s: an earlier download was interrupted (no commits yet).\n' "$core"
+          printf '    fetch %s again (about 1.3 GB) and check out its main\n' "$CORE_GIT_REMOTE" ;;
 esac
 detach_note='git config maintenance.autoDetach false and gc.autoDetach false (git'"'"'s auto maintenance then runs in the foreground, so it cannot hold the lock of the next brew update)'
 (( fix_brew == 0 )) || printf '  in %s: %s\n' "$brew_repo" "$detach_note"
@@ -1053,7 +1078,7 @@ esac
 if (( ${#targets[@]} > 0 )); then
   show_profile_plan
 else
-  warn "Unrecognised login shell (${SHELL:-unset}). Add these three lines to its startup file yourself:"
+  warn "Unrecognised login shell (${SHELL:-unset}): this installer only sets up zsh, bash and fish, and writes nothing for it. brew run from it will NOT use Intelbrew until you add these three lines to its startup file yourself:"
   printf '  %s\n  %s\n  %s\n' "$LINE_API" "$LINE_REMOTE" "$LINE_BREW"
   (( ${#profile_changes[@]} == 0 )) || show_profile_plan
 fi
@@ -1123,7 +1148,7 @@ case "$core_action" in
     say "One-time download: homebrew/core from the fork is about 1.3 GB; expect roughly 5-15 minutes on a normal connection."
     # CoreTap#install clones HOMEBREW_CORE_GIT_REMOTE (never shallow).
     run "$BREW" tap homebrew/core ;;
-  switch)
+  switch|repair)
     # Fetch and check out the fork BEFORE pointing origin at it. A retry decides from the
     # origin URL alone whether to switch, so an origin set before a fetch that then failed
     # (network drop, Ctrl-C) would make the retry skip the switch and keep the old formulae.
@@ -1141,6 +1166,8 @@ esac
 verify_core() {
   local url
   [[ -d "$core/.git" ]] || die "homebrew/core is not tapped at $core after setup."
+  git -C "$core" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 \
+    || die "homebrew/core at $core has no commits (its download did not finish). Setup FAILED; run this again to finish it."
   url="$(origin_of "$core")"
   is_core_origin "$core" \
     || die "homebrew/core's origin is '$url', not $CORE_GIT_REMOTE. Setup FAILED; brew would not use Intelbrew bottles."
@@ -1178,6 +1205,9 @@ shell_sees() {  # shell_sees login|nonlogin [zdotdir]: prints "<core>|<api>|<bre
   case "${SHELL:-}:$1" in
     */zsh:nonlogin)  env -i HOME="$HOME" ${zd[@]+"${zd[@]}"} zsh -c "$probe" 2>/dev/null ;;
     */zsh:login)     env -i HOME="$HOME" ${zd[@]+"${zd[@]}"} zsh -lc "$probe" 2>/dev/null ;;
+    # fish is usually not on env -i's default PATH: run it by $SHELL's full path.
+    */fish:login)    env -i HOME="$HOME" ${XDG_CONFIG_HOME:+XDG_CONFIG_HOME="$XDG_CONFIG_HOME"} "$SHELL" -lc "$probe" 2>/dev/null ;;
+    */fish:nonlogin) env -i HOME="$HOME" ${XDG_CONFIG_HOME:+XDG_CONFIG_HOME="$XDG_CONFIG_HOME"} "$SHELL" -c "$probe" 2>/dev/null ;;
     */bash:login)    env -i HOME="$HOME" bash -lc "$probe" 2>/dev/null ;;
     */bash:nonlogin) env -i HOME="$HOME" bash -ic "$probe" 2>/dev/null </dev/null ;;
   esac
