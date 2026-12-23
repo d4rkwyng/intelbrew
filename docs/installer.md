@@ -80,6 +80,11 @@ It puts the three `export` lines from the [README](../README.md#how-it-works) in
   terminals. If you use `ZDOTDIR`, it also writes them to `$ZDOTDIR/.zshenv`.
 - **bash:** both `~/.bash_profile` and `~/.bashrc`. If you have no `~/.bash_profile`, it
   uses `~/.bash_login` or `~/.profile`, whichever bash reads.
+- **fish:** `~/.config/fish/conf.d/intelbrew.fish` (under `$XDG_CONFIG_HOME` if set), a
+  file of its own. fish reads every `conf.d` file at startup, and its `export` takes the
+  same lines.
+- **any other shell:** nothing is written. The installer prints the three lines; until
+  you add them to that shell's startup file, brew run from it does not use Intelbrew.
 
 Then it checks that a new login and non-login shell both see them. Windows already open
 keep the old settings until reopened.

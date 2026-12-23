@@ -135,6 +135,9 @@ case "\$*" in
   "info --json=v2 --installed")
     if [[ -n "\${STUB_INFO_JSON:-}" ]]; then cat "\$STUB_INFO_JSON"; else echo '{"formulae":[],"casks":[]}'; fi ;;
   "tap homebrew/core")
+    if [[ -n "\${STUB_TAP_UNBORN:-}" ]]; then   # a .git with origin and no commit
+      "$REAL_GIT" init -q "\$core" && "$REAL_GIT" -C "\$core" remote add origin "\$HOMEBREW_CORE_GIT_REMOTE"; exit 0
+    fi
     "$REAL_GIT" clone -q "\${HOMEBREW_CORE_GIT_REMOTE}" "\$core" || exit 1
     [[ -z "\${STUB_TAP_ORIGIN:-}" ]] || "$REAL_GIT" -C "\$core" remote set-url origin "\$STUB_TAP_ORIGIN" ;;
   "tap homebrew/cask")
@@ -151,6 +154,14 @@ case "\$*" in
     [[ -z "\${STUB_UPDATE_ORIGIN:-}" ]] || "$REAL_GIT" -C "\$core" remote set-url origin "\$STUB_UPDATE_ORIGIN" ;;
   *) echo "brew stub: unhandled: \$*" >&2; exit 1 ;;
 esac
+S
+# fish stand-in for the installer's probes: like fish, it reads every conf.d/*.fish at
+# startup, login or not (the installer's three lines are plain `export` lines).
+cat >"$STUBS/fish" <<'S'
+#!/bin/bash
+for f in "${XDG_CONFIG_HOME:-$HOME/.config}"/fish/conf.d/*.fish; do [[ -e "$f" ]] && . "$f"; done
+[[ "${1:-}" == -lc || "${1:-}" == -c ]] || exit 2
+eval "$2"
 S
 chmod +x "$STUBS"/*
 
@@ -456,9 +467,10 @@ check "re-run: no change" test "$before" = "$(snapshot)"
 finish
 
 start "unknown shell: warns, edits no profile"
-SH=/usr/local/bin/fish run_install
+SH=/bin/tcsh run_install
 check "exit 0" test "$RC" -eq 0
 check "warns" has "Unrecognised login shell"
+check "says brew will not use Intelbrew" has "will NOT use Intelbrew"
 check "no profile files" test -z "$(ls -A "$H")"
 finish
 
@@ -1924,6 +1936,107 @@ interactive 'S\nn\nno\n'   # switch, casks: n, Proceed: no
 check "plan shows the rewritten line" has "+export HOMEBREW_NO_INSTALL_FROM_API=1"
 check "token line not printed" no_text "do-not-print-me"
 check "other neighbour not printed" no_text "also-private"
+finish
+
+# ---- survey 2026-12-23 (VM2): fish, interrupted core tap, partial Homebrew ----------
+FISH_CONF_REL=".config/fish/conf.d/intelbrew.fish"
+start "fish: writes conf.d/intelbrew.fish, probes see all three, rerun no change"
+SH="$STUBS/fish" run_install
+check "exit 0" test "$RC" -eq 0
+check "conf.d file has the remote" grep -qxF "$LINE_REMOTE" "$H/$FISH_CONF_REL"
+check "conf.d file has API" grep -qxF "$LINE_API" "$H/$FISH_CONF_REL"
+check "conf.d file has brew remote" grep -qxF "$LINE_BREW" "$H/$FISH_CONF_REL"
+check "no unrecognised warning" not_has "Unrecognised login shell"
+check "login fish sees all three" has "Checked: a new login fish shell sees all three settings."
+check "nonlogin fish sees all three" has "Checked: a new nonlogin fish shell sees all three settings."
+check "no zsh files" test ! -e "$H/.zshenv"
+before="$(snapshot)"
+SH="$STUBS/fish" run_install
+check "re-run: nothing to change" has "Nothing to change"
+check "re-run: no change" test "$before" = "$(snapshot)"
+finish
+
+start "fish with XDG_CONFIG_HOME: file goes under it"
+SH="$STUBS/fish" run_install XDG_CONFIG_HOME="$H/xdg"
+check "exit 0" test "$RC" -eq 0
+check "file under XDG_CONFIG_HOME" grep -qxF "$LINE_REMOTE" "$H/xdg/fish/conf.d/intelbrew.fish"
+check "also under ~/.config (a new terminal may lack XDG_CONFIG_HOME)" grep -qxF "$LINE_REMOTE" "$H/$FISH_CONF_REL"
+check "probe without it" has "Checked: a new nonlogin fish shell sees all three settings."
+check "probe with it" has "Checked: a new nonlogin fish shell with XDG_CONFIG_HOME=$H/xdg sees all three settings."
+finish
+
+start "core tap whose HEAD does not resolve but has refs: no repair, nothing changed"
+make_existing "$FORK_URL"
+"$REAL_GIT" -C "$(core_dir)" symbolic-ref HEAD refs/heads/gone
+echo "local edit" >>"$(core_dir)/Formula.rb"
+before="$(snapshot)"
+run_install
+check "nonzero" test "$RC" -ne 0
+check "says git cannot read" has "git cannot read the current commit"
+check "no repair planned" not_has "an earlier download was interrupted"
+check "local edit kept" grep -q "local edit" "$(core_dir)/Formula.rb"
+check "nothing changed" test "$before" = "$(snapshot)"
+finish
+
+start "interrupted core tap with the upstream origin: plan names the origin change"
+make_existing none
+"$REAL_GIT" init -q "$(core_dir)"
+"$REAL_GIT" -C "$(core_dir)" remote add origin "$UPSTREAM_URL"
+run_install
+check "exit 0" test "$RC" -eq 0
+check "plan names the origin change" has "set origin to $FORK_URL (was $UPSTREAM_URL)"
+check "origin fork" remote_is "$FORK_URL"
+check "core at fork main" test "$("$REAL_GIT" -C "$(core_dir)" rev-parse HEAD)" = "$FORK_MAIN"
+finish
+
+start "Homebrew/ with history but an unresolvable HEAD and no bin/brew link: no rm advice"
+"$REAL_GIT" clone -q "$BREW_FORK" "$P/Homebrew"
+"$REAL_GIT" -C "$P/Homebrew" symbolic-ref HEAD refs/heads/gone
+run_install
+check "nonzero" test "$RC" -ne 0
+check "no rm advice" not_has "rm -rf"
+check "generic partial message" has "partial Homebrew"
+finish
+
+start "interrupted brew tap homebrew/core (no commits): re-run finishes it"
+make_existing none
+"$REAL_GIT" init -q "$(core_dir)"
+"$REAL_GIT" -C "$(core_dir)" remote add origin "$FORK_URL"
+run_install
+check "exit 0" test "$RC" -eq 0
+check "plan names the interrupted download" has "an earlier download was interrupted"
+check "core at fork main" test "$("$REAL_GIT" -C "$(core_dir)" rev-parse HEAD)" = "$FORK_MAIN"
+check "origin fork" remote_is "$FORK_URL"
+check "not 'already set up'" not_has "Already set up"
+check "no blank Verified" not_has "$FORK_URL ())"
+finish
+
+start "core tap left with no commits after setup: verify fails loudly"
+make_existing none
+run_install STUB_TAP_UNBORN=1
+check "nonzero" test "$RC" -ne 0
+check "says no commits" has "has no commits"
+check "says FAILED" has "Setup FAILED"
+finish
+
+start "Homebrew cloned but bin/brew never linked: names the ln -s"
+"$REAL_GIT" clone -q "$BREW_FORK" "$P/Homebrew"
+"$REAL_GIT" -C "$P/Homebrew" checkout -q --force -B stable refs/tags/7.0.11
+before="$(snapshot)"
+run_install
+check "nonzero" test "$RC" -ne 0
+check "names the ln -s" has "ln -s ../Homebrew/bin/brew \"$P/bin/brew\""
+check "nothing changed" test "$before" = "$(snapshot)"
+finish
+
+start "Homebrew/.git with no commits (clone killed): names the rm"
+"$REAL_GIT" init -q "$P/Homebrew"
+"$REAL_GIT" -C "$P/Homebrew" remote add origin "$BREW_FORK"
+before="$(snapshot)"
+run_install
+check "nonzero" test "$RC" -ne 0
+check "names the rm" has "rm -rf \"$P/Homebrew\""
+check "nothing changed" test "$before" = "$(snapshot)"
 finish
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

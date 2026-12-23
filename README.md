@@ -173,7 +173,8 @@ script), or use zsh, whose `~/.zshenv` every zsh reads.
 
 Remove the three `export` lines from your shell startup files (zsh: `~/.zshenv`, and
 `$ZDOTDIR/.zshenv` if you set `ZDOTDIR`; bash: `~/.bash_profile` (or `~/.bash_login` or
-`~/.profile` if that is the one you use) and `~/.bashrc`; the installer also rewrote any older copies elsewhere,
+`~/.profile` if that is the one you use) and `~/.bashrc`; fish: delete
+`~/.config/fish/conf.d/intelbrew.fish`; the installer also rewrote any older copies elsewhere,
 which `grep -n HOMEBREW_ ~/.zshenv ~/.zprofile ~/.zshrc ~/.zlogin ~/.bash_profile ~/.bash_login ~/.bashrc ~/.profile 2>/dev/null` lists; with `ZDOTDIR` set, check the same zsh files in `$ZDOTDIR` too), open a new
 terminal, and run:
 
