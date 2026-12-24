@@ -1,0 +1,88 @@
+name: nightly-check
+# Manual check on a GitHub Intel runner (macOS 15): run the installer's tests, install
+# Intelbrew fresh the way a new user would, run brew doctor, then install, link-check and
+# test one slice of the top formulae (survey/formulae.txt). Any failure opens an issue
+# labelled nightly-check.
+# It is not scheduled: the account's macOS runner slots are shared with other work, so the
+# nightly run happens on a local Sonoma VM with the same scripts. Dispatch this one by
+# hand, for example before a release, to check the fresh-install path on macOS 15.
+on:
+  workflow_dispatch:
+    inputs:
+      slice:
+        description: "Slice number to check (0-20); empty means the slice for today's date"
+        required: false
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: nightly-check
+  cancel-in-progress: false
+env:
+  SLICES: 21
+jobs:
+  check:
+    runs-on: macos-15-intel
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick the slice
+        env:
+          SLICE_INPUT: ${{ github.event.inputs.slice }}
+        run: echo "SLICE=${SLICE_INPUT:-$(( 10#$(date -u +%j) % SLICES ))}" >> "$GITHUB_ENV"
+      - name: Installer tests
+        id: tests
+        continue-on-error: true
+        run: bash tests/test_install.sh > "$RUNNER_TEMP/installer-tests.log" 2>&1 || { tail -n 60 "$RUNNER_TEMP/installer-tests.log"; exit 1; }
+      - name: Fresh install, doctor, formula slice
+        run: |
+          set +e
+          R="$RUNNER_TEMP/results"; mkdir -p "$R"
+          ZL() { env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TERM=xterm SHELL=/bin/zsh /bin/zsh -l -c "$1" < /dev/null; }
+          # The runner image ships stock Homebrew. Remove it and start as a new user would.
+          NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)" -- --force > /dev/null 2>&1
+          NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" > "$R/stock-install.log" 2>&1
+          env SHELL=/bin/zsh bash install.sh --yes < /dev/null > "$R/install.log" 2>&1
+          rc=$?
+          echo "intelbrew install rc=$rc"
+          if [ "$rc" -ne 0 ]; then tail -n 40 "$R/install.log"; echo "INSTALL_FAILED=1" >> "$GITHUB_ENV"; exit 0; fi
+          ZL 'brew --version | head -1; git -C "$(brew --repository)" describe --tags; git -C "$(brew --repository homebrew/core)" remote get-url origin' | tee "$R/version.txt"
+          ZL 'brew doctor' > "$R/doctor.log" 2>&1 || echo "DOCTOR_FAILED=1" >> "$GITHUB_ENV"
+          SURVEY_DEADLINE=14400 bash survey/shard.sh "$SLICE" "$SLICES" "$R" 2>&1 | tee "$R/shard.out"
+      - name: Summarize
+        if: always()
+        id: sum
+        run: |
+          R="$RUNNER_TEMP/results"
+          rc=0
+          {
+            bash survey/summarize.sh "$R" "slice $SLICE of $SLICES, macOS $(sw_vers -productVersion)" || rc=1
+            if [ "${{ steps.tests.outcome }}" = failure ]; then
+              echo; echo "**The installer's own tests failed.** Last lines:"; echo '```'; tail -n 40 "$RUNNER_TEMP/installer-tests.log"; echo '```'; rc=1
+            fi
+            if [ -n "${INSTALL_FAILED:-}" ]; then
+              echo; echo "**The Intelbrew install itself failed.** Last lines:"; echo '```'; tail -n 40 "$R/install.log"; echo '```'; rc=1
+            fi
+            if [ -n "${DOCTOR_FAILED:-}" ]; then
+              echo; echo "**brew doctor reported problems:**"; echo '```'; tail -n 60 "$R/doctor.log"; echo '```'; rc=1
+            fi
+            echo "$rc" > "$RUNNER_TEMP/sum.rc"
+          } > "$RUNNER_TEMP/summary.md"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "failed=$(cat "$RUNNER_TEMP/sum.rc")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-check-slice-${{ env.SLICE }}
+          path: ${{ runner.temp }}/results
+          retention-days: 14
+      - name: Open an issue on failure
+        if: always() && steps.sum.outputs.failed != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          { cat "$RUNNER_TEMP/summary.md"; echo; echo "Run: $RUN_URL"; } > "$RUNNER_TEMP/issue.md"
+          gh label create nightly-check --color BFD4F2 --description "Found by the nightly check" 2>/dev/null || true
+          gh issue create --title "Nightly check $(date -u +%F): slice $SLICE failures" \
+            --label nightly-check --body-file "$RUNNER_TEMP/issue.md"
