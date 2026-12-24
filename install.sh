@@ -584,6 +584,7 @@ else
 fi
 
 core=""
+core_branch=""
 core_action=none   # none | tap | switch | repair
 if [[ "$mode" == "existing" ]]; then
   core="$("$BREW" --repository homebrew/core)"
@@ -604,7 +605,12 @@ if [[ "$mode" == "existing" ]]; then
     # don't move an existing tap (only `brew update` does, and only with them set),
     # so a core origin left on an old remote must be switched explicitly here.
     current="$(git -C "$core" config --get remote.origin.url || origin_of "$core")"
-    if ! is_core_origin "$core"; then
+    # The right origin is not enough: Intelbrew's bottle blocks are only on the fork's
+    # main. A tap left on another branch (the builder's intelbrew-staging carries
+    # upstream's arm64-only bottle blocks) or a detached HEAD keeps old formulae, and
+    # brew update leaves it there, so brew silently builds from source.
+    core_branch="$(git -C "$core" symbolic-ref -q --short HEAD 2>/dev/null || echo "(detached HEAD)")"
+    if ! is_core_origin "$core" || [[ "$core_branch" != main ]]; then
       # A failing `git status` prints nothing; that must not read as "clean".
       st="$(git -C "$core" status --porcelain 2>"$tmpdir/core-status.err")" \
         || die "git status failed in $core ($(head -1 "$tmpdir/core-status.err" 2>/dev/null)). Fix that, then run this again. Nothing was changed."
@@ -1111,7 +1117,12 @@ esac
 case "$core_action" in
   tap)    printf '  brew tap homebrew/core: full clone of %s (about 1.3 GB)\n' "$CORE_GIT_REMOTE" ;;
   switch) printf '  in %s:\n' "$core"
-          printf '    set origin to %s (was %s)\n' "$CORE_GIT_REMOTE" "${current:-unset}"
+          if is_core_origin "$core"; then
+            printf '    it is on %s, not main: Intelbrew bottles are only on the fork'"'"'s main\n' "$core_branch"
+            [[ "$core_branch" == "(detached HEAD)" ]] || printf '    (branch "%s" is kept, not deleted)\n' "$core_branch"
+          else
+            printf '    set origin to %s (was %s)\n' "$CORE_GIT_REMOTE" "${current:-unset}"
+          fi
           printf '    fetch it and check out its main: local branch "main" is reset to origin/main;\n'
           printf '    any local commits on it are discarded (the tree is clean, checked above)\n' ;;
   repair) printf '  in %s: an earlier download was interrupted (no commits yet).\n' "$core"

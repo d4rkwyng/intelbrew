@@ -2250,5 +2250,47 @@ check "exit 0" test "$RC" -eq 0
 check "brew on the fork tag" brew_at_fork_tag
 finish
 
+start "vm2 nightly: core on the fork but on another branch: switched to the fork's main, branch kept"
+make_existing "$FORK_URL"
+"$REAL_GIT" -C "$(core_dir)" checkout -q -b intelbrew-staging
+printf '%s\n' "$ALL3" >"$H/.zshenv"
+run_install "${CUR_ENV[@]}"
+check "exit 0" test "$RC" -eq 0
+check "not 'already set up'" no_text "Nothing to change"
+check "plan names the branch" has "it is on intelbrew-staging, not main"
+check "plan says the branch is kept" has '(branch "intelbrew-staging" is kept, not deleted)'
+check "on branch main" test "$("$REAL_GIT" -C "$(core_dir)" symbolic-ref --short HEAD)" = main
+check "HEAD = fork main" test "$("$REAL_GIT" -C "$(core_dir)" rev-parse HEAD)" = "$FORK_MAIN"
+check "old branch kept" "$REAL_GIT" -C "$(core_dir)" rev-parse -q --verify refs/heads/intelbrew-staging
+check "origin still the fork" remote_is "$FORK_URL"
+before="$(snapshot)"; : >"$LOG"
+run_install "${CUR_ENV[@]}"
+check "re-run: nothing to change" has "Nothing to change"
+check "re-run: no git writes" bash -c "! grep -qE '(set-url|checkout|fetch)' '$LOG'"
+finish
+
+start "vm2 nightly: core on the fork with a detached HEAD: switched to main"
+make_existing "$FORK_URL"
+"$REAL_GIT" -C "$(core_dir)" checkout -q --detach
+run_install "${CUR_ENV[@]}"
+check "exit 0" test "$RC" -eq 0
+check "plan names the detached HEAD" has "it is on (detached HEAD), not main"
+check "no branch-kept line" no_text "is kept, not deleted"
+check "on branch main" test "$("$REAL_GIT" -C "$(core_dir)" symbolic-ref --short HEAD)" = main
+check "HEAD = fork main" test "$("$REAL_GIT" -C "$(core_dir)" rev-parse HEAD)" = "$FORK_MAIN"
+finish
+
+start "vm2 nightly: core on another branch with local changes: refuses, changes nothing"
+make_existing "$FORK_URL"
+"$REAL_GIT" -C "$(core_dir)" checkout -q -b mywork
+echo dirty >>"$(core_dir)/Formula.rb"
+before="$(snapshot)"
+run_install "${CUR_ENV[@]}"
+check "exit non-zero" test "$RC" -ne 0
+check "names the changes" has "has uncommitted changes"
+check "still on mywork" test "$("$REAL_GIT" -C "$(core_dir)" symbolic-ref --short HEAD)" = mywork
+check "nothing changed" test "$before" = "$(snapshot)"
+finish
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 (( fail == 0 )) || { printf 'failed: %s\n' "${failed_names[*]}"; exit 1; }
