@@ -37,6 +37,9 @@ For an existing `/usr/local` Homebrew, its first question offers three choices:
   - If you have no local homebrew/core (the default, API mode), it taps it from the fork.
   - If you already have one, it points its `origin` at the fork and checks out the fork's
     `main`. It refuses if that checkout has uncommitted changes.
+  - If it already points at the fork but is on another branch or a detached HEAD, it
+    checks out the fork's `main` too, because Intelbrew's bottles are only there. The
+    other branch is kept.
   - Formulae you already have stay as they are; new installs and upgrades use Intelbrew
     bottles where there is one.
 - **Uninstall and reinstall.** It uninstalls the existing Homebrew with Homebrew's
