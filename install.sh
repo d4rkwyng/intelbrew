@@ -97,11 +97,22 @@ main() {
 # a login shell's startup files) can swallow it or block on it.
 exec </dev/null
 
+# Not `stat` from PATH: with GNU coreutils first on PATH, `stat -f %Su X` means "filesystem
+# status of the files %Su and X" (prints a block of text, exits 1). INTELBREW_STAT is for tests.
+STAT="${INTELBREW_STAT:-/usr/bin/stat}"
+
+# Repo-local git environment (a bare-repo dotfiles setup, a git hook, `git rebase -x`)
+# would aim every `git -C <repo>` below at the user's repository instead of Homebrew's.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_NAMESPACE GIT_ALTERNATE_OBJECT_DIRECTORIES
+
 # sysctl/pkgutil live in /usr/sbin, which a minimal PATH (cron, `env -i`, some IDEs)
 # leaves out; without it the CPU check misreads an Ivy Bridge as a Core 2. Appended,
 # so anything earlier on PATH still wins.
 PATH="$PATH:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
+
+# $USER can be unset (cron, `env -i`) or stale (after `su`); the account is what id says.
+USER="$(id -un)"
 
 # The environment of the shell the installer was started from, before this script
 # changes anything: open terminal windows keep exactly these values.
@@ -372,7 +383,7 @@ is_target() {
 
 profile_changes=()   # files whose content would change
 plan_profiles() {
-  local f mode i=0 id seen_ids=" " ordered=()
+  local f d mode i=0 id seen_ids=" " ordered=()
   profile_changes=()
   # Targets first, so that when two names share one file the name planned is a target.
   for f in "${scan_files[@]}"; do is_target "$f" && ordered+=("$f"); done
@@ -384,7 +395,7 @@ plan_profiles() {
     # Two names for one file (~/.zprofile -> ~/.zshenv, a hard link): plan it once, or
     # the second rewrite, written through the link, undoes the first.
     if [[ -e "$f" ]]; then
-      id="$(/usr/bin/stat -L -f '%d:%i' "$f" 2>/dev/null || true)"
+      id="$("$STAT" -L -f '%d:%i' "$f" 2>/dev/null || true)"
       if [[ -n "$id" ]]; then
         [[ "$seen_ids" != *" $id "* ]] || continue
         seen_ids="$seen_ids$id "
@@ -394,6 +405,19 @@ plan_profiles() {
     rewrite_profile "$f" "$tmpdir/profile.$i" "$mode"
     if [[ ! -e "$f" ]] || ! cmp -s "$f" "$tmpdir/profile.$i"; then
       profile_changes+=("$f" "$tmpdir/profile.$i")
+      # Found out now, not after the clone and the downloads: a startup file we can't
+      # write (root-owned, mode 444, a read-only symlink target), or no room for its backup.
+      d="${f%/*}"
+      if [[ -e "$f" ]]; then
+        [[ -w "$f" && -w "$d" ]] && continue
+      else
+        while [[ ! -d "$d" && "$d" == */* ]]; do d="${d%/*}"; done   # first ancestor that exists
+        [[ -w "${d:-/}" ]] && continue
+      fi
+      die "Can't write $f (or, for an existing file, its backup next to it). Fix its permissions, or add these three lines to your shell's startup file yourself, then run this again. Nothing was changed.
+$LINE_API
+$LINE_REMOTE
+$LINE_BREW"
     fi
   done
   return 0
@@ -449,6 +473,10 @@ origin_of() {  # origin URL of git repo $1, as `git remote get-url origin` print
   git -C "$1" remote get-url origin 2>/dev/null \
     || git -C "$1" config --get remote.origin.url 2>/dev/null || true
 }
+# Set in a repo while this installer's own `checkout --force` runs on it. If that was
+# interrupted (Ctrl-C), the half-written tree must not read as the user's uncommitted work
+# on the re-run: the same checkout --force will finish it.
+mid_switch() { [[ "$(git -C "$1" config --local --get intelbrew.switching 2>/dev/null || true)" == true ]]; }
 is_core_origin() {  # does repo $1 fetch from the fork?
   # get-url applies the user's url.insteadOf rewrites; the configured value is what
   # brew itself compares (cmd/update.sh), so either spelling of the fork counts.
@@ -487,7 +515,7 @@ if [[ -e "$BREW" || ( -e "$REPOSITORY" && "$repo_empty" == 0 ) ]]; then
   # Homebrew belonging to another user: git refuses its repositories ("dubious
   # ownership"), every probe below would fail silently and the plan would state wrong
   # facts. Stop before any of that.
-  repo_owner="$(stat -f %Su "$REPOSITORY" 2>/dev/null || true)"
+  repo_owner="$("$STAT" -f %Su "$REPOSITORY" 2>/dev/null || true)"
   me="$(id -un)"
   if [[ -n "$repo_owner" && "$repo_owner" != "$me" ]]; then
     if [[ "$repo_owner" == root ]]; then
@@ -580,7 +608,7 @@ if [[ "$mode" == "existing" ]]; then
       # A failing `git status` prints nothing; that must not read as "clean".
       st="$(git -C "$core" status --porcelain 2>"$tmpdir/core-status.err")" \
         || die "git status failed in $core ($(head -1 "$tmpdir/core-status.err" 2>/dev/null)). Fix that, then run this again. Nothing was changed."
-      [[ -z "$st" ]] \
+      [[ -z "$st" ]] || mid_switch "$core" \
         || die "$core has uncommitted changes. Commit, stash or discard them, then run this again. Nothing was changed."
       core_action=switch
     fi
@@ -650,8 +678,16 @@ if [[ "$mode" == "existing" ]]; then
     while IFS= read -r t; do
       if [[ -n "$t" ]] && version_gt "$t" "$fork_tag"; then stale_tags+=("$t"); fi
     done < <(git -C "$brew_repo" tag --list 2>/dev/null | stable_tags)
+    # Developer mode: brew update itself moves HEAD to the fork's default branch (see the
+    # header), so HEAD there is intended, not a reason to check out the tag again on every run.
+    head_sha="$(git -C "$brew_repo" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
+    on_dev_head=0
+    if [[ -n "${HOMEBREW_DEVELOPER:-}" && -n "$head_sha" ]] &&
+       [[ "$head_sha" == "$(git -C "$brew_repo" rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}' 2>/dev/null || true)" ]]; then
+      on_dev_head=1
+    fi
     if [[ "$brew_action" == none ]] &&
-       { [[ "$(git -C "$brew_repo" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)" != "$fork_tag_sha" ]] ||
+       { { [[ "$head_sha" != "$fork_tag_sha" ]] && (( on_dev_head == 0 )); } ||
          (( ${#stale_tags[@]} > 0 )); }; then
       brew_action=checkout
     fi
@@ -661,7 +697,7 @@ if [[ "$mode" == "existing" ]]; then
       || die "Could not read release tags from $BREW_GIT_REMOTE ($(head -1 "$tmpdir/fork-lsr.err" 2>/dev/null)). Check your network, then run this again. Nothing was changed."
     st="$(git -C "$brew_repo" status --porcelain --untracked-files=no 2>"$tmpdir/brew-status.err")" \
       || die "git status failed in $brew_repo ($(head -1 "$tmpdir/brew-status.err" 2>/dev/null)). Fix that, then run this again. Nothing was changed."
-    [[ -z "$st" ]] \
+    [[ -z "$st" ]] || mid_switch "$brew_repo" \
       || die "$brew_repo (Homebrew/brew) has uncommitted changes. Commit, stash or discard them, then run this again. Nothing was changed."
   elif [[ -z "$fork_tag" ]]; then
     warn "Could not read release tags from $BREW_GIT_REMOTE; leaving Homebrew/brew as it is."
@@ -829,7 +865,7 @@ if [[ "$mode" == "fresh" ]]; then
   foreign_other=(); foreign_root=(); foreign_mine=()
   me_name="$(id -un)"
   for d in ${foreign_dirs[@]+"${foreign_dirs[@]}"}; do
-    o="$(stat -f %Su "$d" 2>/dev/null || true)"
+    o="$("$STAT" -f %Su "$d" 2>/dev/null || true)"
     case "$o" in
       root) foreign_root+=("$d") ;;
       "$me_name"|"") foreign_mine+=("$d") ;;
@@ -1117,7 +1153,9 @@ if [[ "$mode" == "fresh" ]]; then
     run sudo chmod u+rwx "${unwritable[@]}"
   fi
   # $REPOSITORY was just created empty, so cloning into it is safe.
-  run git clone "$BREW_GIT_REMOTE" "$REPOSITORY"
+  # --origin: a global clone.defaultRemoteName would leave no `origin`. core.autocrlf=false
+  # (kept in the repo's config, like Homebrew's own installer) keeps bin/brew's line endings LF.
+  run git clone --origin origin --config core.autocrlf=false "$BREW_GIT_REMOTE" "$REPOSITORY"
   run git -C "$REPOSITORY" checkout --force -B stable "refs/tags/$fork_tag"
   run ln -s ../Homebrew/bin/brew "$BREW"
 fi
@@ -1153,7 +1191,9 @@ case "$brew_action" in
     for t in ${stale_tags[@]+"${stale_tags[@]}"}; do
       run git -C "$brew_repo" tag -d "$t"
     done
+    run git -C "$brew_repo" config intelbrew.switching true
     run git -C "$brew_repo" checkout --force -B stable "refs/tags/$fork_tag"
+    run git -C "$brew_repo" config --remove-section intelbrew
     verify_brew ;;
 esac
 (( fix_brew == 0 )) || set_detach_off "$brew_repo"
@@ -1171,7 +1211,9 @@ case "$core_action" in
     # `config remote.origin.url` rather than `remote set-url`: works with no origin too.
     run git -C "$core" fetch --force "$CORE_GIT_REMOTE" "+refs/heads/*:refs/remotes/origin/*"
     run git -C "$core" config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
+    run git -C "$core" config intelbrew.switching true
     run git -C "$core" checkout --force -B main origin/main
+    run git -C "$core" config --remove-section intelbrew
     run git -C "$core" config remote.origin.url "$CORE_GIT_REMOTE"
     [[ "$(git -C "$core" rev-parse HEAD)" == "$(git -C "$core" rev-parse origin/main)" ]] \
       || die "$core is not at the fork's main after the switch. Setup FAILED." ;;
@@ -1197,7 +1239,10 @@ verify_core
 apply_profiles
 
 if (( need_update )); then
-  run "$BREW" update
+  # brew update exits 1 when any tap (a private or deleted third-party one, say) fails
+  # to fetch; that must not hide the verification and the closing notes below.
+  printf '+ %s update\n' "$BREW"
+  "$BREW" update || warn "brew update reported errors (see above), perhaps for a tap of yours that could not be fetched. Intelbrew's own setup is checked next."
   verify_core   # brew update rewrites the core remote from HOMEBREW_CORE_GIT_REMOTE
   if [[ -n "$fork_tag" ]]; then
     is_brew_fork "$(git -C "$brew_repo" config --get remote.origin.url 2>/dev/null || true)" \
