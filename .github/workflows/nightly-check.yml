@@ -1,17 +1,16 @@
 name: nightly-check
-# Each night: run the installer's tests, install Intelbrew fresh on an Intel runner the way a
-# new user would, run brew doctor, then install, link-check and test one slice of the top
-# formulae (survey/formulae.txt). The slice rotates by day, so every formula is covered
-# about every three weeks. Any failure opens an issue labelled nightly-check.
+# Manual check on a GitHub Intel runner (macOS 15): run the installer's tests, install
+# Intelbrew fresh the way a new user would, run brew doctor, then install, link-check and
+# test one slice of the top formulae (survey/formulae.txt). Any failure opens an issue
+# labelled nightly-check.
+# It is not scheduled: the account's macOS runner slots are shared with other work, so the
+# nightly run happens on a local Sonoma VM with the same scripts. Dispatch this one by
+# hand, for example before a release, to check the fresh-install path on macOS 15.
 on:
-  schedule:
-    - cron: "0 10 * * *"   # 03:00 MST, after the builder's 22:00 MST nightly has published
-  push:
-    branches: [nightly-check]   # trial runs only; removed before merge
   workflow_dispatch:
     inputs:
       slice:
-        description: "Slice number to check (0-20); empty means today's"
+        description: "Slice number to check (0-20); empty means the slice for today's date"
         required: false
 permissions:
   contents: read
