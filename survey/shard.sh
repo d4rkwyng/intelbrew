@@ -10,6 +10,8 @@ TSV="$R/shard-$SH.tsv"
 : > "$TSV"
 START=$(date +%s)
 DEADLINE="${SURVEY_DEADLINE:-19200}"   # stop starting new formulae after this many seconds (default 320 min)
+# shellcheck source=survey/pour.sh
+. "$(dirname "$0")/pour.sh"
 
 ZL() {
   env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TERM=xterm SHELL=/bin/zsh /bin/zsh -l -c \
@@ -21,6 +23,8 @@ kill_tree() {
   for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$c"; done
   kill -9 "$p" 2>/dev/null
 }
+
+CELLAR="${SURVEY_CELLAR:-$(ZL 'brew --cellar' 2>/dev/null)}"
 
 # guard <seconds> <logfile> <command-string>; returns command rc, or 124 on timeout
 guard() {
@@ -52,9 +56,7 @@ while IFS= read -r F; do
   t0=$(date +%s)
   guard 1200 "$IL" "brew install $F"; irc=$?
   secs=$(( $(date +%s) - t0 ))
-  if grep '^==> Pouring ' "$IL" | awk -v f="$F" 'index($3, f "-") == 1 { r = substr($3, length(f) + 1); sub(/^-+/, "", r); if (r ~ /^[0-9]/) ok = 1 } END { exit !ok }'; then pour=y
-  elif grep -qE "Building from source|\./configure|cmake|No bottle available|must be built from source" "$IL"; then pour=src
-  else pour=n; fi
+  pour=$(pour_of "$F" "$IL" "$CELLAR")
   lrc=-; trc=-
   if [ "$irc" -eq 0 ]; then
     guard 300 "$LL" "brew linkage --test $F"; lrc=$?
