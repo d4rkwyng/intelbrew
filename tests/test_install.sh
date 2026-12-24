@@ -138,7 +138,8 @@ case "\$*" in
     if [[ -n "\${STUB_TAP_UNBORN:-}" ]]; then   # a .git with origin and no commit
       "$REAL_GIT" init -q "\$core" && "$REAL_GIT" -C "\$core" remote add origin "\$HOMEBREW_CORE_GIT_REMOTE"; exit 0
     fi
-    "$REAL_GIT" clone -q "\${HOMEBREW_CORE_GIT_REMOTE}" "\$core" || exit 1
+    # like Tap#install: --origin=origin, whatever clone.defaultRemoteName says
+    "$REAL_GIT" clone -q --origin origin "\${HOMEBREW_CORE_GIT_REMOTE}" "\$core" || exit 1
     [[ -z "\${STUB_TAP_ORIGIN:-}" ]] || "$REAL_GIT" -C "\$core" remote set-url origin "\$STUB_TAP_ORIGIN" ;;
   "tap homebrew/cask")
     [[ "\${STUB_CASK_TAP:-ok}" != fail ]] || { echo "Error: stub: could not clone homebrew/cask" >&2; exit 1; }
@@ -151,7 +152,9 @@ case "\$*" in
       "$REAL_GIT" -C "\$INTELBREW_PREFIX/Homebrew" config remote.origin.url "\$HOMEBREW_BREW_GIT_REMOTE"
     fi
     [[ -z "\${STUB_UPDATE_BREW_REF:-}" ]] || "$REAL_GIT" -C "\$INTELBREW_PREFIX/Homebrew" checkout -q --force "\$STUB_UPDATE_BREW_REF"
-    [[ -z "\${STUB_UPDATE_ORIGIN:-}" ]] || "$REAL_GIT" -C "\$core" remote set-url origin "\$STUB_UPDATE_ORIGIN" ;;
+    [[ -z "\${STUB_UPDATE_ORIGIN:-}" ]] || "$REAL_GIT" -C "\$core" remote set-url origin "\$STUB_UPDATE_ORIGIN"
+    # STUB_UPDATE_FAIL=1: like brew update when a tap can't be fetched (Homebrew.failed): exit 1.
+    [[ -z "\${STUB_UPDATE_FAIL:-}" ]] || { echo "Error: Fetching /tmp/tap failed!" >&2; exit 1; } ;;
   *) echo "brew stub: unhandled: \$*" >&2; exit 1 ;;
 esac
 S
@@ -201,7 +204,7 @@ new_case() {   # fresh HOME + prefix for one test case; sets T, H, P, LOG
 }
 run_install() {  # run_install [extra env...]; output in $OUT, status in $RC
   OUT="$(env -i PATH="$STUBS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$H" SHELL="${SH:-/bin/zsh}" \
-    TMPDIR="$T" INTELBREW_PREFIX="$P" INTELBREW_YES=1 STUB_LOG="$LOG" USER="$(id -un)" \
+    TMPDIR="$T" INTELBREW_PREFIX="$P" INTELBREW_YES=1 STUB_LOG="$LOG" USER="$(id -un)" INTELBREW_STAT="$STUBS/stat" \
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$@" \
     /bin/bash "$INSTALL" ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} </dev/null 2>&1)"
   RC=$?
@@ -288,7 +291,7 @@ start "fresh Mac, zsh: installs, taps fork, writes .zshenv"
 run_install
 check "exit 0" test "$RC" -eq 0
 check "brew symlink" test -L "$P/bin/brew"
-check "brew cloned from the fork" logged "git clone $BREW_FORK $P/Homebrew"
+check "brew cloned from the fork" logged "git clone --origin origin --config core.autocrlf=false $BREW_FORK $P/Homebrew"
 check "brew at the fork's release tag, branch stable" brew_at_fork_tag
 check "not upstream's 7.0.11" test "$(brew_head)" != "$BREW_UP_TAG"
 check "plan names the tag" has "and check out its newest release tag 7.0.11"
@@ -937,7 +940,7 @@ interactive 'U\nyes\ny\nn\nyes\n'   # U, confirm, uninstaller's y, casks: n, Pro
 check "exit 0" test "$RC" -eq 0
 check "uninstaller ran with the prefix" logged "uninstaller --path $P"
 check "then planned as fresh" has "Homebrew: fresh install at $P."
-check "brew cloned from the fork" logged "git clone $BREW_FORK $P/Homebrew"
+check "brew cloned from the fork" logged "git clone --origin origin --config core.autocrlf=false $BREW_FORK $P/Homebrew"
 check "brew at the fork's release tag" brew_at_fork_tag
 check "core tapped from the fork" remote_is "$FORK_URL"
 check "no sudo" bash -c "! grep -q '^sudo' '$LOG'"
@@ -2041,6 +2044,210 @@ check "nothing changed" test "$before" = "$(snapshot)"
 "$REAL_GIT" -C "$P/Homebrew" rev-parse --git-dir >/dev/null && rm -rf "$P/Homebrew/.git"
 run_install
 check "after the advice: installs" fresh_ok
+finish
+
+# ---- Copilot audit 2026-12-23 ---------------------------------------------------
+# A stand-in for GNU coreutils' stat first on PATH: -f means "filesystem status", so
+# `stat -f %Su X` prints a block of filesystem text for X and exits 1.
+gnu_stat_path() {  # sets GNU_PATH: a PATH with that stat first
+  mkdir -p "$T/gnubin"
+  cat >"$T/gnubin/stat" <<'G'
+#!/bin/bash
+if [[ "$1" == -f || "$1" == -L && "$2" == -f ]]; then
+  echo "stat: cannot read file system information for '%Su': No such file or directory" >&2
+  printf '  File: "%s"\n    ID: 0 Namelen: 255     Type: apfs\n' "${!#}"; exit 1
+fi
+exec /usr/bin/stat "$@"
+G
+  chmod +x "$T/gnubin/stat"
+  GNU_PATH="$T/gnubin:$STUBS:/usr/bin:/bin:/usr/sbin:/sbin"
+}
+
+start "audit 1: GNU stat first on PATH: existing Homebrew of mine is not 'owned by another user'"
+make_existing "$FORK_URL"
+gnu_stat_path
+run_install PATH="$GNU_PATH" INTELBREW_STAT=/usr/bin/stat "${CUR_ENV[@]}"
+check "exit 0" test "$RC" -eq 0
+check "no owner message" no_text "belongs to user"
+check "no filesystem text" no_text "Namelen"
+finish
+
+start "audit 1: GNU stat first on PATH: my own unwritable dir is not listed as another user's"
+mkdir -p "$P/lib/otherpkg"; chmod 555 "$P/lib/otherpkg"
+gnu_stat_path
+interactive 'no\n' PATH="$GNU_PATH" INTELBREW_STAT=/usr/bin/stat STUB_GROUPS="staff admin everyone"
+chmod 755 "$P/lib/otherpkg"
+check "plan shown" has "Plan:"
+check "not 'owned by another user'" no_text "Owned by another user"
+check "no sudo chown -R advice" no_text "sudo chown -R"
+check "no filesystem text" no_text "Namelen"
+finish
+
+start "audit 3: unwritable startup file: stops before any change"
+printf '# mine\n' >"$H/.zshenv"; chmod 444 "$H/.zshenv"
+before="$(snapshot)"
+run_install
+chmod 644 "$H/.zshenv"
+check "nonzero" test "$RC" -ne 0
+check "names the file" has "Can't write $H/.zshenv"
+check "gives the three lines" has "$LINE_REMOTE"
+check "says nothing was changed" has "Nothing was changed"
+check "no clone, no brew, no sudo" bash -c '! grep -qE "^(git clone|brew|sudo)" "$1"' _ "$LOG"
+check "no prefix content created" test ! -e "$P/Homebrew"
+check "tree unchanged" test "$before" = "$(snapshot)"
+finish
+
+start "audit 3: startup file can't be created (home not writable): stops before any change"
+chmod 555 "$H"
+run_install
+chmod 755 "$H"
+check "nonzero" test "$RC" -ne 0
+check "names the file" has "Can't write $H/.zshenv"
+check "no clone" test ! -e "$P/Homebrew"
+check "no sudo" bash -c '! grep -q "^sudo" "$1"' _ "$LOG"
+finish
+
+start "audit 3: existing install, unwritable startup file: nothing touched"
+make_existing "$UPSTREAM_URL" upstream
+printf '# mine\n' >"$H/.zshenv"; chmod 444 "$H/.zshenv"
+before="$(snapshot)"
+run_install
+chmod 644 "$H/.zshenv"
+check "nonzero" test "$RC" -ne 0
+check "names the file" has "Can't write $H/.zshenv"
+check "brew not switched" test "$(brew_origin)" = "$BREW_UP_URL"
+check "tree unchanged" test "$before" = "$(snapshot)"
+finish
+
+start "audit 4a: global clone.defaultRemoteName does not leave brew without origin"
+cp "$GIT_CONFIG_GLOBAL" "$T/gitconfig"
+"$REAL_GIT" config --file "$T/gitconfig" clone.defaultRemoteName upstream
+run_install GIT_CONFIG_GLOBAL="$T/gitconfig"
+check "fresh install ok" fresh_ok
+check "origin is the fork" test "$(brew_origin)" = "$BREW_FORK"
+finish
+
+start "audit 4b: global core.autocrlf=true does not put CRs in bin/brew"
+cp "$GIT_CONFIG_GLOBAL" "$T/gitconfig"
+"$REAL_GIT" config --file "$T/gitconfig" core.autocrlf true
+run_install GIT_CONFIG_GLOBAL="$T/gitconfig"
+check "fresh install ok" fresh_ok
+check "bin/brew has no CR" test "$(tr -cd '\r' <"$P/Homebrew/bin/brew" | wc -c | tr -d ' ')" = 0
+finish
+
+start "audit 5: GIT_DIR in the environment (existing install): Homebrew's repos are still the ones inspected"
+make_existing "$UPSTREAM_URL" upstream
+"$REAL_GIT" init -q "$T/dotfiles"
+printf 'x\n' >"$T/dotfiles/f"; "$REAL_GIT" -C "$T/dotfiles" add f
+run_install GIT_DIR="$T/dotfiles/.git" GIT_WORK_TREE="$T/dotfiles"
+check "exit 0" test "$RC" -eq 0
+check "no false uncommitted-changes" no_text "uncommitted changes"
+check "brew on the fork tag" brew_at_fork_tag
+check "the user's repo got no config" bash -c '! grep -q autoDetach "$1"' _ "$T/dotfiles/.git/config"
+finish
+
+start "audit 5: GIT_DIR in the environment (fresh install)"
+"$REAL_GIT" init -q "$T/dotfiles"
+run_install GIT_DIR="$T/dotfiles/.git" GIT_WORK_TREE="$T/dotfiles"
+check "fresh install ok" fresh_ok
+check "the user's repo got no config" bash -c '! grep -q autoDetach "$1"' _ "$T/dotfiles/.git/config"
+finish
+
+start "audit 6: brew.env last line without newline: brew's own loop skips it too (NOT REAL)"
+printf 'HOMEBREW_CORE_GIT_REMOTE=https://mirror/x' >"$T/env-nonl"
+# bin/brew export_homebrew_env_file: plain `while read -r line`, no `|| [[ -n $line ]]`.
+n=0; while read -r _; do n=$((n + 1)); done <"$T/env-nonl"
+check "an unterminated last line is not read by that loop" test "$n" = 0
+finish
+
+start "audit 7: brew update fails (a tap of mine can't be fetched): verification and closing notes still run"
+run_install STUB_UPDATE_FAIL=1
+check "exit 0" test "$RC" -eq 0
+check "warns, not silent" has "brew update reported errors"
+check "core verified" has "Verified: homebrew/core origin is"
+check "closing note" has "Intelbrew is set up"
+check "brew on the fork tag" brew_at_fork_tag
+finish
+
+start "audit 7: brew update fails and core is wrong after it: still FAILED"
+run_install STUB_UPDATE_FAIL=1 STUB_UPDATE_ORIGIN="$UPSTREAM_URL"
+check "nonzero" test "$RC" -ne 0
+check "says FAILED" has "Setup FAILED"
+finish
+
+start "audit 8: USER stale: the plan and the chown name the real account"
+run_install USER=stale-account-xyz
+check "plan names the real account" has "owned by $(id -un):admin"
+check "stale name never shown" no_text "stale-account-xyz"
+finish
+
+start "audit 8: USER unset (cron, env -i): no 'unbound variable'"
+OUT="$(env -i PATH="$STUBS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$H" SHELL=/bin/zsh TMPDIR="$T" INTELBREW_PREFIX="$P" \
+  INTELBREW_YES=1 STUB_LOG="$LOG" INTELBREW_STAT="$STUBS/stat" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
+  /bin/bash "$INSTALL" </dev/null 2>&1)"; RC=$?
+check "no unbound variable" no_text "unbound variable"
+check "fresh install ok" fresh_ok
+finish
+
+start "audit 9: interrupted core switch (marker, half-written tree) is finished, not blamed on the user"
+make_existing "$UPSTREAM_URL" upstream
+printf 'half written\n' >>"$(core_dir)/Formula.rb"
+run_install
+check "control: without the marker it is the user's change: refused" has "has uncommitted changes"
+finish
+
+start "audit 9: interrupted core switch with the marker: the re-run finishes it"
+make_existing "$UPSTREAM_URL"
+printf 'half written\n' >>"$(core_dir)/Formula.rb"
+"$REAL_GIT" -C "$(core_dir)" config intelbrew.switching true
+run_install
+check "exit 0" test "$RC" -eq 0
+check "core switched to the fork" remote_is "$FORK_URL"
+check "core at the fork's main" test "$("$REAL_GIT" -C "$(core_dir)" rev-parse HEAD)" = "$FORK_MAIN"
+check "marker gone" bash -c '! grep -q "^\[intelbrew\]" "$1/.git/config"' _ "$(core_dir)"
+finish
+
+start "audit 9: interrupted brew switch with the marker: the re-run finishes it"
+make_existing "$FORK_URL" upstream
+printf 'half\n' >>"$P/Homebrew/VERSION"
+"$REAL_GIT" -C "$P/Homebrew" config intelbrew.switching true
+run_install "${CUR_ENV[@]}"
+check "exit 0" test "$RC" -eq 0
+check "brew on the fork tag" brew_at_fork_tag
+check "marker gone" bash -c '! grep -q "^\[intelbrew\]" "$1/Homebrew/.git/config"' _ "$P"
+finish
+
+start "audit 9: a user's own change with no marker is still refused (brew)"
+make_existing "$FORK_URL" upstream
+printf 'mine\n' >>"$P/Homebrew/VERSION"
+run_install "${CUR_ENV[@]}"
+check "nonzero" test "$RC" -ne 0
+check "says uncommitted changes" has "has uncommitted changes"
+finish
+
+dev_head_case() {  # existing install, HEAD on a newer fork `intelbrew` commit, as brew update leaves it in developer mode
+  make_existing "$FORK_URL"
+  printf '%s\n' "$ALL3" >"$H/.zshenv"
+  "$REAL_GIT" -C "$P/Homebrew" checkout -q -B dev
+  echo dev >"$P/Homebrew/DEV"; "$REAL_GIT" -C "$P/Homebrew" add DEV; "$REAL_GIT" -C "$P/Homebrew" commit -qm "intelbrew tip"
+  "$REAL_GIT" -C "$P/Homebrew" update-ref refs/remotes/origin/intelbrew HEAD
+  "$REAL_GIT" -C "$P/Homebrew" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/intelbrew
+}
+start "audit 10: developer mode on the fork's default branch: a re-run changes nothing"
+dev_head_case
+dev_sha="$(brew_head)"
+run_install "${CUR_ENV[@]}" HOMEBREW_DEVELOPER=1
+check "exit 0" test "$RC" -eq 0
+check "already set up" has "Already set up"
+check "HEAD not moved" test "$(brew_head)" = "$dev_sha"
+check "no checkout ran" bash -c '! grep -q "checkout" "$1"' _ "$LOG"
+finish
+
+start "audit 10: without developer mode the same HEAD is put back on the release tag"
+dev_head_case
+run_install "${CUR_ENV[@]}"
+check "exit 0" test "$RC" -eq 0
+check "brew on the fork tag" brew_at_fork_tag
 finish
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
