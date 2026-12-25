@@ -663,7 +663,7 @@ finish
 start "item 7: one-time size/time notice before the core clone"
 run_install
 check "exit 0" test "$RC" -eq 0
-check "notice" has "One-time download: homebrew/core from the fork is about 1.3 GB; expect roughly 5-15 minutes"
+check "notice" has "One-time download: homebrew/core from the fork is about 1.5 GB; expect roughly 5-15 minutes"
 check "notice before tap command" bash -c "a=\$(grep -n 'One-time download' <<<\"\$0\" | cut -d: -f1); b=\$(grep -n '^+ .*brew tap homebrew/core' <<<\"\$0\" | cut -d: -f1); [[ \$a -lt \$b ]]" "$OUT"
 finish
 
