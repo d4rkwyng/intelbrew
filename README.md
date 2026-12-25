@@ -36,6 +36,10 @@ missing. The exact CPU check is in [docs/installer.md](docs/installer.md#before-
 
 - **Tested:** a 2019 Mac Pro on Tahoe and Sequoia, a Mac Pro (Late 2013, Intel Xeon E5, Ivy Bridge-EP), macOS 15 Sequoia via OpenCore Legacy Patcher,
   and the builder, a macOS Sonoma VM.
+- **Packages checked on clean VMs (December 2026):** 488 on macOS 14 Sonoma, 488 on macOS 15 Sequoia
+  and 1,023 on macOS 26 Tahoe. Each got an install and Homebrew's own test. Most passed both,
+  not all. For now, some Python tools on Sequoia and Tahoe also need
+  [`brew install expat`](#python-fails-on-sequoia-or-tahoe).
 - **Expected to work:** macOS 14 or newer on a Westmere-or-newer Intel CPU. That's the Intel
   Macs Apple supports on [Sonoma](https://support.apple.com/en-us/105113) (MacBook Pro and
   MacBook Air 2018 and later, iMac 2019 and later, iMac Pro, Mac mini 2018, Mac Pro 2019),
