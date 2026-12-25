@@ -155,6 +155,9 @@ case "\$*" in
     [[ -z "\${STUB_UPDATE_ORIGIN:-}" ]] || "$REAL_GIT" -C "\$core" remote set-url origin "\$STUB_UPDATE_ORIGIN"
     # STUB_UPDATE_FAIL=1: like brew update when a tap can't be fetched (Homebrew.failed): exit 1.
     [[ -z "\${STUB_UPDATE_FAIL:-}" ]] || { echo "Error: Fetching /tmp/tap failed!" >&2; exit 1; } ;;
+  "install expat")
+    [[ "\${STUB_EXPAT:-ok}" != fail ]] || { echo "Error: stub: could not install expat" >&2; exit 1; }
+    mkdir -p "\$INTELBREW_PREFIX/opt/expat" ;;
   *) echo "brew stub: unhandled: \$*" >&2; exit 1 ;;
 esac
 S
@@ -271,6 +274,7 @@ all_canonical() {
 has() { grep -q -F -- "$1" <<<"$OUT"; }
 not_has() { ! has "$1"; }
 logged() { grep -q -F -- "$1" "$LOG"; }
+not_logged() { ! logged "$1"; }
 remote_is() { [[ "$("$REAL_GIT" -C "$(core_dir)" config --get remote.origin.url)" == "$1" ]]; }
 no_backups() { [[ -z "$(find "$H" -name '*.intelbrew-backup-*')" ]]; }
 
@@ -617,6 +621,54 @@ cat >"$INFO" <<'J'
  {"name":"headonly","tap":"homebrew/core","versions":{"stable":"1.0","head":"HEAD","bottle":true},"revision":0,"installed":[{"version":"HEAD-abc1234"}],"bottle":{"stable":{"files":{"sonoma":{}}}}}
 ],"casks":[]}
 J
+
+start "expat: installed on Sequoia, after brew update, and in the plan"
+run_install STUB_MACOS=15.3
+check "exit 0" test "$RC" -eq 0
+check "in the plan" has "  brew install expat (a small library"
+check "installed once, git mode, Intelbrew core" test "$(count "^brew install expat \[API=1 REMOTE=$FORK_URL\]" "$LOG")" = 1
+check "after brew update" test "$(grep -n '^brew update' "$LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n '^brew install expat' "$LOG" | cut -d: -f1)"
+finish
+
+start "expat: installed on Tahoe; a failure is only a warning"
+run_install STUB_MACOS=26.1 STUB_EXPAT=fail
+check "exit 0" test "$RC" -eq 0
+check "tried" logged "brew install expat"
+check "warned" has "Could not install expat."
+check "still finishes" has "Intelbrew is set up."
+finish
+
+start "expat: not touched on Sonoma"
+run_install STUB_MACOS=14.8
+check "exit 0" test "$RC" -eq 0
+check "not installed" not_logged "install expat"
+check "not mentioned" not_has "expat"
+finish
+
+start "expat: left alone when it is already there"
+make_existing "$UPSTREAM_URL"; mkdir -p "$P/opt/expat"
+run_install STUB_MACOS=15.3
+check "exit 0" test "$RC" -eq 0
+check "not installed again" not_logged "install expat"
+finish
+
+start "expat: a set-up Mac gets the hint, nothing is installed"
+make_existing "$FORK_URL"; "$REAL_GIT" -C "$(core_dir)" fetch -q origin; "$REAL_GIT" -C "$(core_dir)" checkout -q --force -B main origin/main
+printf '%s\n' "$ALL3" >"$H/.zshenv"
+run_install "${CUR_ENV[@]}" STUB_MACOS=15.3
+check "exit 0" test "$RC" -eq 0
+check "nothing to change" has "Nothing to change"
+check "hint" has "run: brew install expat"
+check "not installed" not_logged "install expat"
+finish
+
+start "expat: not needed once the fork's release is newer than 7.0.22"
+"$REAL_GIT" -C "$ROOT/brewfork.git" tag 7.0.23 refs/tags/7.0.11
+run_install STUB_MACOS=15.3
+"$REAL_GIT" -C "$ROOT/brewfork.git" tag -d 7.0.23 >/dev/null
+check "exit 0" test "$RC" -eq 0
+check "not installed" not_logged "install expat"
+finish
 
 start "items 5+6: newer kegs and missing bottles listed after the switch (Sequoia)"
 make_existing "$UPSTREAM_URL"
