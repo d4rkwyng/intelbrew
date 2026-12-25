@@ -1,0 +1,8 @@
+# Formulae whose `brew test` fails on Intel for a reason checked by hand, where the installed
+# package works. summarize.sh lists them apart and doesn't count them as failures. Only a failing
+# test is excused: an install, bottle or linkage problem still counts.
+# formula<TAB>reason (with the date it was checked)
+r	crashes only inside brew test when it loads tcltk; library(tcltk) opens a window in normal use (2026-12-25)
+julia	its first package install takes about 2 minutes and hits the test time limit; the steps work by hand (2026-12-24)
+cargo-llvm-cov	its test downloads a Rust toolchain and hits the time limit; the steps work by hand (2026-12-24)
+thrift	its test compiles C++ without -std, which Apple clang 16 on Sonoma rejects; it passes on macOS 15 (2026-12-25)
