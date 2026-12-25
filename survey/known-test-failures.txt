@@ -6,3 +6,4 @@ r	crashes only inside brew test when it loads tcltk; library(tcltk) opens a wind
 julia	its first package install takes about 2 minutes and hits the test time limit; the steps work by hand (2026-12-24)
 cargo-llvm-cov	its test downloads a Rust toolchain and hits the time limit; the steps work by hand (2026-12-24)
 thrift	its test compiles C++ without -std, which Apple clang 16 on Sonoma rejects; it passes on macOS 15 (2026-12-25)
+ghidra	its test reports no supported JDK inside brew test; by hand it imports and analyses a program with openjdk@25 (2026-12-25)
