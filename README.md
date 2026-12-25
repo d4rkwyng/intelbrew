@@ -219,7 +219,7 @@ Intelbrew covers the top 1,000 formulae by installs, plus everything they need t
 build. Of that top 1,000, about 97% install on an Intel Mac without compiling (measured
 25 December 2026):
 
-- 1,025 formulae have an Intelbrew bottle, counting dependencies. [Today's count](https://mindtricks.io/projects/intelbrew#numbers) is
+- 1,024 formulae have an Intelbrew bottle, counting dependencies. [Today's count](https://mindtricks.io/projects/intelbrew#numbers) is
   updated daily.
 - Most of the rest still have a Homebrew bottle that works on Intel, and Intelbrew uses it.
 - A few dozen have neither, mostly because they need Apple silicon, Linux or a newer macOS or
