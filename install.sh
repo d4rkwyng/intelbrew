@@ -1025,6 +1025,15 @@ env_is_current() {  # does the shell that started the installer already have all
     is_brew_fork "$ORIG_BREW_REMOTE"
 }
 
+# Intelbrew's bottles are built on Sonoma and link Homebrew's expat. On Sequoia and newer,
+# brew fork releases up to 7.0.22 leave expat out (`uses_from_macos "expat", since: :sequoia`),
+# so Python and anything using it fail ("Library not loaded: .../libexpat.1.dylib"). Later
+# releases install it as a dependency; until one is out, install it here.
+need_expat=0
+if (( macos_major >= 15 )) && [[ -n "$fork_tag" && ! -e "$PREFIX/opt/expat" ]] && ! version_gt "$fork_tag" 7.0.22; then
+  need_expat=1
+fi
+
 say "macOS $macos, $arch. Homebrew: $mode install at $PREFIX."
 if [[ "$core_action" == "none" && ${#profile_changes[@]} -eq 0 && "$brew_action" == none && "$cask_action" != tap &&
      "$fix_brew" == 0 && "$fix_core" == 0 && "$fix_cask" == 0 ]]; then
@@ -1044,6 +1053,7 @@ if [[ "$core_action" == "none" && ${#profile_changes[@]} -eq 0 && "$brew_action"
     ask)      if ask_casks; then tap_casks; fi ;;
     declined) say "Casks (brew install --cask) are not enabled (--no-casks given)." ;;
   esac
+  (( need_expat == 0 )) || say "expat is not installed. On macOS 15 and newer, Python and some other formulae need it; run: brew install expat"
   [[ "$mode" != "existing" ]] || report_installed
   env_is_current || action_box
   exit 0
@@ -1146,6 +1156,7 @@ else
   (( ${#profile_changes[@]} == 0 )) || show_profile_plan
 fi
 (( need_update == 0 )) || printf '  brew update\n'
+(( need_expat == 0 )) || printf '  brew install expat (a small library that Python and some other formulae need on macOS 15 and newer)\n'
 confirm "Proceed?" || die "Stopped. $nothing_changed"
 
 # ---- 5. do it ----------------------------------------------------------------------
@@ -1264,6 +1275,12 @@ if (( need_update )); then
       warn "After brew update, Homebrew/brew is at $(git -C "$brew_repo" describe --tags --always 2>/dev/null), not the fork's release tag $fork_tag. In developer mode (HOMEBREW_DEVELOPER) brew update follows the fork's default branch \`intelbrew\` instead of release tags; unset HOMEBREW_DEVELOPER to follow releases again. With fork releases 7.0.22 and earlier any developer command (brew test, brew linkage...) does it too: run  git -C \"\$(brew --repository)\" config --unset homebrew.devcmdrun"
     fi
   fi
+fi
+
+if (( need_expat )); then  # optional: a failure is reported but doesn't undo or stop anything else
+  printf '+ %s install expat\n' "$BREW"
+  HOMEBREW_NO_AUTO_UPDATE=1 "$BREW" install expat </dev/null \
+    || warn "Could not install expat. Intelbrew is set up, but Python and some other formulae will fail on this macOS until you run: brew install expat"
 fi
 
 # A shell started the way the user's terminals start must see both settings,
