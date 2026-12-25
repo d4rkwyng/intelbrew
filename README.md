@@ -174,7 +174,8 @@ The usual messages are `Library not loaded: ... libexpat.1.dylib` or
 `ValueError: invalid literal for int() with base 10: ''`, from Python itself or from tools
 written in it. With our Homebrew 7.0.22 and earlier, some bottles are installed on these two
 systems without the `expat` library they need. To fix it, run `brew install expat`. The
-permanent fix is in our Homebrew fork and ships with its next release.
+installer does this for you on new setups since 25 December 2026. The permanent fix is in our
+Homebrew fork and ships with its next release.
 
 ### `brew` ignores Intelbrew from `bash -c`, cron or `ssh host brew ...`
 
