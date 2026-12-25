@@ -1115,7 +1115,7 @@ case "$brew_action" in
     printf '    git remote set-head origin --auto (origin/HEAD follows the fork'"'"'s default branch)\n' ;;
 esac
 case "$core_action" in
-  tap)    printf '  brew tap homebrew/core: full clone of %s (about 1.3 GB)\n' "$CORE_GIT_REMOTE" ;;
+  tap)    printf '  brew tap homebrew/core: full clone of %s (about 1.5 GB)\n' "$CORE_GIT_REMOTE" ;;
   switch) printf '  in %s:\n' "$core"
           if is_core_origin "$core"; then
             printf '    it is on %s, not main: Intelbrew bottles are only on the fork'"'"'s main\n' "$core_branch"
@@ -1127,7 +1127,7 @@ case "$core_action" in
           printf '    any local commits on it are discarded (the tree is clean, checked above)\n' ;;
   repair) printf '  in %s: an earlier download was interrupted (no commits yet).\n' "$core"
           is_core_origin "$core" || printf '    set origin to %s (was %s)\n' "$CORE_GIT_REMOTE" "${current:-unset}"
-          printf '    fetch %s again (about 1.3 GB) and check out its main\n' "$CORE_GIT_REMOTE" ;;
+          printf '    fetch %s again (about 1.5 GB) and check out its main\n' "$CORE_GIT_REMOTE" ;;
 esac
 detach_note='git config maintenance.autoDetach false and gc.autoDetach false (git'"'"'s auto maintenance then runs in the foreground, so it cannot hold the lock of the next brew update)'
 (( fix_brew == 0 )) || printf '  in %s: %s\n' "$brew_repo" "$detach_note"
@@ -1212,7 +1212,7 @@ esac
 
 case "$core_action" in
   tap)
-    say "One-time download: homebrew/core from the fork is about 1.3 GB; expect roughly 5-15 minutes on a normal connection."
+    say "One-time download: homebrew/core from the fork is about 1.5 GB; expect roughly 5-15 minutes on a normal connection."
     # CoreTap#install clones HOMEBREW_CORE_GIT_REMOTE (never shallow).
     run "$BREW" tap homebrew/core ;;
   switch|repair)

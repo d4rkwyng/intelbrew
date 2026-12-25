@@ -27,7 +27,7 @@ root or with `sudo` (it asks for `sudo` itself when it needs it).
 It clones Homebrew from `d4rkwyng/brew` to `/usr/local/Homebrew` and checks out its
 newest release tag. It asks for `sudo` only to create directories in `/usr/local` or take
 ownership of ones you can't write to. It links `/usr/local/bin/brew`, and runs
-`brew tap homebrew/core`, a full clone of `intelbrew-core` (about 1.3 GB).
+`brew tap homebrew/core`, a full clone of `intelbrew-core` (about 1.5 GB).
 
 ## Existing Homebrew
 
@@ -129,7 +129,7 @@ and carries on; the core setup is unaffected.
 
 ## Download size and the ACTION NEEDED note
 
-Before the first core clone it tells you it's a one-time download of about 1.3 GB
+Before the first core clone it tells you it's a one-time download of about 1.5 GB
 (roughly 5-15 minutes).
 
 It ends with a boxed **ACTION NEEDED** note: windows that were already open, including the

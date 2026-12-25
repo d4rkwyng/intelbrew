@@ -76,7 +76,7 @@ What you'll see:
    ahead. Anything else stops it with nothing changed.
 4. Possibly your Mac password, if it needs to create folders in `/usr/local`. Nothing
    shows on screen while you type it; that's normal.
-5. A one-time download of about 1.3 GB (roughly 5-15 minutes).
+5. A one-time download of about 1.5 GB (roughly 5-15 minutes).
 6. A boxed **ACTION NEEDED** note at the end: quit Terminal and open it again. Windows
    that were already open keep the old settings until restarted (`exec $SHELL -l`).
 
@@ -124,10 +124,10 @@ builder (an Intel Sonoma VM), from its daily reports:
 
 | Formula | Build time from source |
 |---|---|
-| `llvm` 23.1.5 | 3 h 16 min |
-| `rust` 1.100.0 | 25 min |
-| `node@24` 24.22.2 | 15.5 min |
-| `python@3.14` 3.14.9 | 4.3 min |
+| `llvm` 23.1.8 | 3 h 48 min |
+| `qtwebengine` 6.140.1 | 1 h 43 min |
+| `rust` 1.100.1 | 32 min |
+| `node@24` 24.24.0 | 15.6 min |
 
 ## Common questions
 
@@ -154,12 +154,23 @@ needs Ventura).
 
 <img src="docs/images/turtle.png" alt="Pixel-art turtle in an orange hard hat" align="right">
 
-There's no Intelbrew bottle for it, yet or ever. Either it's outside the top set (see
-[Coverage](#coverage)); its new version is still in the rebuild backlog; its Intel build
-broke and it's held at its last working version; it was still stuck after 8 weeks and was
-dropped (see [DROPPED.md](DROPPED.md)); or it can't be built on our Sonoma builder, for
-example because it needs a full Xcode or a newer toolchain (currently this includes
-`node`). Formulae that depend on an unbuildable one get no Intelbrew bottle either.
+There's no Intel bottle for that version, yet or ever. The usual reasons:
+
+- It's outside the set we build (see [Coverage](#coverage)).
+- Its new version came out since the last nightly build. Wait a day and try again.
+- Its Intel build broke. We hold it at its last working version while we fix it, and drop it
+  after 8 weeks stuck (see [DROPPED.md](DROPPED.md)).
+- It can't be built on macOS Sonoma with Xcode 16.2, the newest Xcode that runs there.
+  `swift` and `semgrep` are current examples. Formulae that depend on one of these get no
+  Intelbrew bottle either.
+
+### Python fails on Sequoia or Tahoe
+
+The usual messages are `Library not loaded: ... libexpat.1.dylib` or
+`ValueError: invalid literal for int() with base 10: ''`, from Python itself or from tools
+written in it. With our Homebrew 7.0.22 and earlier, some bottles are installed on these two
+systems without the `expat` library they need. To fix it, run `brew install expat`. The
+permanent fix is in our Homebrew fork and ships with its next release.
 
 ### `brew` ignores Intelbrew from `bash -c`, cron or `ssh host brew ...`
 
@@ -200,12 +211,19 @@ More questions (newer formulae, updating, existing Homebrew, switching by hand) 
 
 ## Coverage
 
-Intelbrew bottles the top 1,000 formulae by installs, plus their dependencies and build
-dependencies: about 1,370 formulae; the rest still get upstream updates daily but build from
-source. 877 bottles published so far (as of December 8, 2026), about 30 new formulae a night.
-**Coverage is partial right now:** bottles were first published in week 43 of
-2026, and formulae whose version changes upstream need a new Intel build, so there is a
-rebuild backlog.
+Intelbrew covers the top 1,000 formulae by installs, plus everything they need to run or
+build. Of that top 1,000, about 97% install on an Intel Mac without compiling (measured
+25 December 2026):
+
+- 1,025 formulae have an Intelbrew bottle, counting dependencies. [Today's count](https://mindtricks.io/projects/intelbrew#numbers) is
+  updated daily.
+- Most of the rest still have a Homebrew bottle that works on Intel, and Intelbrew uses it.
+- A few dozen have neither, mostly because they need Apple silicon, Linux or a newer macOS or
+  Xcode than our builder can run.
+
+A formula we've built stays in the set until it falls below rank 1,300, so it doesn't lose
+its bottle when its rank wobbles. Everything outside the set still gets upstream's updates
+daily, but builds from source.
 
 ## How it works
 
@@ -249,14 +267,14 @@ CI, for example), run `brew tap homebrew/core` before your first `brew install`.
 tap, Homebrew 7.0.21 stops that first install with `No such keg`.
 
 Homebrew itself comes from a small fork too, `d4rkwyng/brew`: each upstream release plus
-one patch that swaps the Intel "Tier 3" warning for one line, `Intelbrew: bottles from
-d4rkwyng/intelbrew-core`. It carries its own release tags (7.0.11 = upstream 7.0.11 plus
-the patch), which `brew update` checks out as usual. It's kept current by merges, never
+a few small Intel changes. The main one swaps the Intel "Tier 3" warning for one line,
+`Intelbrew: bottles from d4rkwyng/intelbrew-core`. It carries its own release tags (7.0.22 =
+upstream 7.0.22 plus our changes), which `brew update` checks out as usual. It's kept current by merges, never
 rebases or force-pushes.
 
 ## Costs of git mode
 
-- A one-off full clone of homebrew-core (about 1.3 GB); Homebrew never shallow-clones core.
+- A one-off full clone of homebrew-core (about 1.5 GB); Homebrew never shallow-clones core.
 - `brew update` and formula loading are slower than in API mode.
 - Casks need `brew tap homebrew/cask` once ([above](#brew-install---cask-says-no-cask-with-this-name-exists)).
 
