@@ -38,7 +38,8 @@ missing. The exact CPU check is in [docs/installer.md](docs/installer.md#before-
   and the builder, a macOS Sonoma VM.
 - **Packages checked on clean VMs (December 2026):** 488 on macOS 14 Sonoma, 488 on macOS 15 Sequoia
   and 1,023 on macOS 26 Tahoe. Each got an install and Homebrew's own test. Most passed both,
-  not all. For now, some Python tools on Sequoia and Tahoe also need
+  not all. Some Python tools on Sequoia and Tahoe also need `expat`. The installer has added it
+  since December 25, 2026; if you set up Intelbrew before that, run
   [`brew install expat`](#python-fails-on-sequoia-or-tahoe).
 - **Expected to work:** macOS 14 or newer on a Westmere-or-newer Intel CPU. That's the Intel
   Macs Apple supports on [Sonoma](https://support.apple.com/en-us/105113) (MacBook Pro and
@@ -174,7 +175,7 @@ The usual messages are `Library not loaded: ... libexpat.1.dylib` or
 `ValueError: invalid literal for int() with base 10: ''`, from Python itself or from tools
 written in it. With our Homebrew 7.0.22 and earlier, some bottles are installed on these two
 systems without the `expat` library they need. To fix it, run `brew install expat`. The
-installer does this for you on new setups since 25 December 2026. The permanent fix is in our
+installer has done this on new setups since December 25, 2026. The permanent fix is in our
 Homebrew fork and ships with its next release.
 
 ### `brew` ignores Intelbrew from `bash -c`, cron or `ssh host brew ...`
