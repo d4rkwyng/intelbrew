@@ -254,7 +254,8 @@ GitHub Releases ──────────────┘
   │   bottle blocks → fork main
   ▼
 pour test from the release URL
-(fails: bottle pulled, pinned)
+(fails: publishing stops until
+ it is fixed, pulled or cleared)
 ```
 
 Intelbrew publishes a fork of homebrew-core, `intelbrew-core`: upstream's formulae plus
