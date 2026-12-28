@@ -20,3 +20,19 @@ pour_of() {
     echo n
   fi
 }
+# clear_node_leftovers <cellar>: remove the npm that an uninstalled `node` left in the prefix.
+# node copies npm to <prefix>/lib/node_modules/npm outside its keg, so `brew uninstall` and
+# `brew autoremove` leave it. Installing node@22 or node@24 then fails at the link step (exit 1),
+# which would count as a broken package. Removed only when node is not installed and the folder is
+# that copy: a linked node@22 has symlinks there, and those stay.
+clear_node_leftovers() {
+  local cellar="$1" mods
+  case "$cellar" in /*/Cellar) ;; *) return 0 ;; esac
+  [ -d "$cellar" ] || return 0
+  if [ -e "$cellar/node" ] || [ -L "$cellar/node" ]; then return 0; fi
+  mods="${cellar%/Cellar}/lib/node_modules"
+  if [ -L "$mods" ] || [ -L "$mods/npm" ] || [ -L "$mods/npm/package.json" ]; then return 0; fi
+  [ -f "$mods/npm/package.json" ] || return 0
+  rm -rf "$mods/npm"
+  echo "removed npm left by an uninstalled node"
+}
