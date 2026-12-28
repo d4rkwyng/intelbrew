@@ -53,6 +53,7 @@ while IFS= read -r F; do
     continue
   fi
   IL="$R/logs/$F.install.log"; LL="$R/logs/$F.linkage.log"; TL="$R/logs/$F.test.log"
+  clear_node_leftovers "$CELLAR"
   t0=$(date +%s)
   guard 1200 "$IL" "brew install $F"; irc=$?
   secs=$(( $(date +%s) - t0 ))

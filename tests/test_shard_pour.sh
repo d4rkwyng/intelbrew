@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests for survey/pour.sh (pour_of). Run: bash tests/test_shard_pour.sh
+# Tests for survey/pour.sh. Run: bash tests/test_shard_pour.sh
 set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"
 . "$here/survey/pour.sh"
@@ -21,5 +21,24 @@ check "dependency pour only does not count" n php@8.4 '==> Pouring apr--1.7.6.so
 check "source build" src foo '==> Building from source\n' '{"poured_from_bottle": false}'
 check "receipt says not poured, no source marker" n foo '==> Pouring foobar--1.0.sonoma.bottle.tar.gz\n' '{"poured_from_bottle": false}'
 check "other formula with same prefix does not count" n jq '==> Pouring jq-lsp--0.1.sonoma.bottle.tar.gz\n'
-echo "pour_of: $pass passed, $fail failed"
+left() {  # left <name> <gone|kept> <setup commands, run inside a new prefix>
+  local name="$1" want="$2" p="$t/prefix" got=kept
+  rm -rf "$p" "$t/else"; mkdir -p "$p/Cellar" "$p/lib/node_modules/npm" "$t/else/npm"
+  echo '{}' > "$p/lib/node_modules/npm/package.json"; echo '{}' > "$t/else/npm/package.json"
+  mkdir -p "$p/lib/node_modules/other"
+  (cd "$p" && eval "$3")
+  clear_node_leftovers "$p/Cellar" > /dev/null
+  [ -e "$p/lib/node_modules/npm/package.json" ] || got=gone
+  [ -d "$p/lib/node_modules/other" ] || got="other package removed"
+  [ -f "$t/else/npm/package.json" ] || got="removed through a symlink"
+  if [ "$got" = "$want" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $name: want $want, got $got"; fi
+}
+left "npm left by an uninstalled node" gone ':'
+left "node still installed" kept 'mkdir Cellar/node'
+left "linked node@22 (files are symlinks)" kept 'mv lib/node_modules/npm/package.json Cellar/p.json; ln -s ../../../Cellar/p.json lib/node_modules/npm/package.json'
+left "npm is a symlink" kept 'rm -r lib/node_modules/npm; ln -s "$t/else/npm" lib/node_modules/npm'
+left "node_modules is a symlink" kept 'rm -r lib/node_modules; mkdir "$t/else/other"; ln -s "$t/else" lib/node_modules'
+grep -A3 'clear_node_leftovers "$CELLAR"' "$here/survey/shard.sh" | grep -q 'brew install $F' ||
+  { fail=$((fail + 1)); echo "FAIL: shard.sh does not clean up before each install"; }
+echo "pour.sh: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
