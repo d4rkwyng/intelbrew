@@ -34,21 +34,18 @@ missing. The exact CPU check is in [docs/installer.md](docs/installer.md#before-
 
 ### Which Macs
 
-- **Tested:** a 2019 Mac Pro on Tahoe and Sequoia, a Mac Pro (Late 2013, Intel Xeon E5, Ivy Bridge-EP), macOS 15 Sequoia via OpenCore Legacy Patcher,
+- **Tested:** a 2019 Mac Pro in regular use with Intelbrew (Tahoe and Sequoia), a Mac Pro (Late 2013, Intel Xeon E5, Ivy Bridge-EP), macOS 15 Sequoia via OpenCore Legacy Patcher,
   and the builder, a macOS Sonoma VM.
 - **Packages checked on clean VMs (December 2026):** 488 on macOS 14 Sonoma, 488 on macOS 15 Sequoia
   and 1,023 on macOS 26 Tahoe. Each got an install and Homebrew's own test. Most passed both,
-  not all. Some Python tools on Sequoia and Tahoe also need `expat`. The installer has added it
-  since December 25, 2026; if you set up Intelbrew before that, run
-  [`brew install expat`](#python-fails-on-sequoia-or-tahoe).
+  not all.
 - **Expected to work:** macOS 14 or newer on a Westmere-or-newer Intel CPU. That's the Intel
   Macs Apple supports on [Sonoma](https://support.apple.com/en-us/105113) (MacBook Pro and
   MacBook Air 2018 and later, iMac 2019 and later, iMac Pro, Mac mini 2018, Mac Pro 2019),
-  and OpenCore Legacy Patcher Macs from about 2011 on, except a few Core i3 models. One
-  tested so far: the 2013 Mac Pro.
+  and OpenCore Legacy Patcher Macs from about 2011 on, except a few Core i3 models.
 - **Edge or out:** Westmere CPUs (some 2010 Macs) are at the edge, untested. Nehalem
   (2009-2010) and Core i3 models without AES-NI: the installer stops. Core 2 and Penryn
-  are out for now; an older-CPU build is under investigation. macOS 13 and older are out.
+  are out. macOS 13 and older are out.
   Apple Silicon doesn't need Intelbrew.
 
 Tried it on something on this list, or off it? [Tell us what works](https://github.com/d4rkwyng/intelbrew/issues).
@@ -129,10 +126,10 @@ builder (an Intel Sonoma VM), from its daily reports:
 
 | Formula | Build time from source |
 |---|---|
-| `llvm` 23.1.8 | 3 h 48 min |
-| `qtwebengine` 6.140.1 | 1 h 43 min |
-| `rust` 1.100.1 | 32 min |
-| `node@24` 24.24.0 | 15.6 min |
+| `llvm` | 3 h 48 min |
+| `qtwebengine` | 1 h 43 min |
+| `rust` | 32 min |
+| `node@24` | 15.6 min |
 
 ## Common questions
 
@@ -173,10 +170,10 @@ There's no Intel bottle for that version, yet or ever. The usual reasons:
 
 The usual messages are `Library not loaded: ... libexpat.1.dylib` or
 `ValueError: invalid literal for int() with base 10: ''`, from Python itself or from tools
-written in it. With our Homebrew 7.0.22 and earlier, some bottles are installed on these two
-systems without the `expat` library they need. To fix it, run `brew install expat`. The
-installer has done this on new setups since December 25, 2026. The permanent fix is in our
-Homebrew fork and ships with its next release.
+written in it. Some bottles were installed on these two
+systems without the `expat` library they need. Fixed in our Homebrew 7.0.23 and later
+(28 December 2026): new installs get `expat` automatically. If you still see it, run
+`brew install expat`.
 
 ### `brew` ignores Intelbrew from `bash -c`, cron or `ssh host brew ...`
 
@@ -221,7 +218,7 @@ Intelbrew covers the top 1,000 formulae by installs, plus everything they need t
 build. Of that top 1,000, about 97% install on an Intel Mac without compiling (measured
 25 December 2026):
 
-- 1,024 formulae have an Intelbrew bottle, counting dependencies. [Today's count](https://mindtricks.io/projects/intelbrew#numbers) is
+- Over 1,000 formulae have an Intelbrew bottle, counting dependencies. [Today's count](https://mindtricks.io/projects/intelbrew#numbers) is
   updated daily.
 - Most of the rest still have a Homebrew bottle that works on Intel, and Intelbrew uses it.
 - A few dozen have neither, mostly because they need Apple silicon, Linux or a newer macOS or
