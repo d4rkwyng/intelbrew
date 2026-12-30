@@ -285,6 +285,13 @@ rebases or force-pushes.
 - `brew update` and formula loading are slower than in API mode.
 - Casks need `brew tap homebrew/cask` once ([above](#brew-install---cask-says-no-cask-with-this-name-exists)).
 
+## How it's made
+
+Intelbrew's code is written and reviewed with a mix of AI models. The nightly builds and
+publishing are plain scripts with no AI in them. Every package goes through Homebrew's own test
+for it and a library check before it's published, and each night a few are installed again from
+the public download and tested. When something breaks, AI usually helps fix it.
+
 ## Licence and trademarks
 
 The scripts and docs here are BSD-2-Clause, like Homebrew ([LICENSE](LICENSE)). Bottles are
