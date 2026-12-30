@@ -170,10 +170,10 @@ There's no Intel bottle for that version, yet or ever. The usual reasons:
 
 The usual messages are `Library not loaded: ... libexpat.1.dylib` or
 `ValueError: invalid literal for int() with base 10: ''`, from Python itself or from tools
-written in it. With our Homebrew 7.0.22 and earlier, some bottles are installed on these two
-systems without the `expat` library they need. To fix it, run `brew install expat`. The
-installer has done this on new setups since December 25, 2026. The permanent fix is in our
-Homebrew fork and ships with its next release.
+written in it. Some bottles were installed on these two
+systems without the `expat` library they need. Fixed in our Homebrew 7.0.23 and later
+(28 December 2026): new installs get `expat` automatically. If you still see it, run
+`brew install expat`.
 
 ### `brew` ignores Intelbrew from `bash -c`, cron or `ssh host brew ...`
 
